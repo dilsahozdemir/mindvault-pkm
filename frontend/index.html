@@ -1,0 +1,487 @@
+<!DOCTYPE html>
+<html lang="tr" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MindVault PKM — Yapay Zeka Destekli Kişisel Not Asistanı</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          colors: {
+            obsidian: '#0b0f19',
+            surface: '#111827',
+            card: '#161f33',
+          }
+        }
+      }
+    };
+  </script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+  <script src="https://unpkg.com/lucide@latest"></script>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body class="h-screen flex flex-col overflow-hidden bg-obsidian text-slate-200 selection:bg-indigo-500/30 selection:text-indigo-100">
+
+  <!-- Top Navbar -->
+  <header class="h-14 shrink-0 border-b border-slate-800/80 bg-surface/90 backdrop-blur-md px-4 flex items-center justify-between gap-3 z-20">
+    <div class="flex items-center gap-3 min-w-0">
+      <div class="w-9 h-9 rounded-xl bg-gradient-to-br from-indigo-500 to-violet-600 flex items-center justify-center shadow-lg shadow-indigo-500/25 shrink-0">
+        <i data-lucide="brain-circuit" class="w-5 h-5 text-white"></i>
+      </div>
+      <div class="min-w-0">
+        <div class="flex items-center gap-2">
+          <h1 class="font-bold text-sm sm:text-base tracking-tight text-white truncate">MindVault PKM</h1>
+          <span class="hidden md:inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium bg-indigo-500/15 text-indigo-300 border border-indigo-500/25">
+            Local RAG Studio
+          </span>
+        </div>
+        <p class="text-[11px] text-slate-400 truncate hidden sm:block">ChromaDB &amp; LangChain ile Yerel Bilgi Asistanı</p>
+      </div>
+    </div>
+
+    <div class="flex items-center gap-2 sm:gap-3">
+      <!-- Active Scope Indicator -->
+      <div class="hidden lg:flex items-center gap-2 px-3 py-1.5 rounded-lg bg-slate-900/80 border border-slate-800 text-xs">
+        <span class="text-slate-400">Odak:</span>
+        <span id="headerScopeLabel" class="font-medium text-indigo-300">Tüm Notlar</span>
+      </div>
+
+      <!-- Re-index All Button -->
+      <button id="reindexAllBtn" onclick="reindexAllNotes()"
+        class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700/80 text-xs font-medium transition cursor-pointer"
+        title="notes/ klasöründeki tüm dosyaları yeniden indeksle">
+        <i data-lucide="refresh-cw" class="w-3.5 h-3.5 text-indigo-400"></i>
+        <span class="hidden sm:inline">Yeniden İndeksle</span>
+      </button>
+
+      <!-- API Key & Provider Status Button -->
+      <button id="openSettingsBtn" onclick="openSettingsModal()"
+        class="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border text-xs font-medium transition cursor-pointer bg-slate-800/80 hover:bg-slate-800 border-slate-700">
+        <span id="apiStatusDot" class="w-2 h-2 rounded-full bg-amber-400"></span>
+        <span id="apiStatusText" class="truncate max-w-[140px] sm:max-w-none">API Ayarları</span>
+        <i data-lucide="sliders-horizontal" class="w-3.5 h-3.5 text-slate-400"></i>
+      </button>
+    </div>
+  </header>
+
+  <!-- API Key Missing Banner -->
+  <div id="apiMissingBanner" class="hidden shrink-0 bg-amber-500/10 border-b border-amber-500/25 px-4 py-2 flex flex-wrap items-center justify-between gap-3 text-xs">
+    <div class="flex items-center gap-2 text-amber-200">
+      <i data-lucide="key-round" class="w-4 h-4 text-amber-400 shrink-0"></i>
+      <span>
+        Yapay zeka modelleri için <strong>Gemini</strong> veya <strong>OpenAI</strong> API anahtarı girin — ya da anahtarsız çalışmak için
+        <strong>Çevrimdışı Mod</strong>'a geçin.
+      </span>
+    </div>
+    <div class="flex items-center gap-2 shrink-0">
+      <button onclick="enableLocalOfflineMode()" class="px-3 py-1 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white font-semibold transition cursor-pointer">
+        Anahtarsız Devam Et
+      </button>
+      <button onclick="openSettingsModal()" class="px-3 py-1 rounded-md bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold transition cursor-pointer">
+        Anahtar Gir
+      </button>
+    </div>
+  </div>
+
+  <!-- Main 2-Column Workspace -->
+  <div class="flex-1 flex overflow-hidden">
+
+    <!-- Left Sidebar: File Management & Vector Indexing -->
+    <aside class="w-64 lg:w-72 xl:w-80 shrink-0 border-r border-slate-800/80 bg-surface/60 flex flex-col overflow-hidden">
+      <!-- Upload Dropzone -->
+      <div class="p-3.5 border-b border-slate-800/80">
+        <div id="dropZone"
+          class="border-2 border-dashed border-slate-700/80 hover:border-indigo-500/60 rounded-xl p-3.5 text-center transition cursor-pointer bg-slate-900/40"
+          onclick="document.getElementById('fileInput').click()">
+          <input id="fileInput" type="file" multiple accept=".txt,.md,.pdf" class="hidden" />
+          <div class="w-9 h-9 mx-auto mb-2 rounded-lg bg-indigo-500/15 border border-indigo-500/25 flex items-center justify-center">
+            <i data-lucide="upload-cloud" class="w-4 h-4 text-indigo-400"></i>
+          </div>
+          <p class="text-xs font-medium text-slate-200">Not Yükle veya Sürükle-Bırak</p>
+          <p class="text-[11px] text-slate-400 mt-0.5">.md, .txt, .pdf dosyaları desteklenir</p>
+        </div>
+      </div>
+
+      <!-- Scope Filter Header -->
+      <div class="px-3.5 pt-3 pb-2 flex items-center justify-between">
+        <div class="flex items-center gap-2">
+          <span class="text-xs font-semibold uppercase tracking-wider text-slate-400">Notlarım</span>
+          <span id="fileCountBadge" class="px-1.5 py-0.5 text-[10px] font-semibold rounded-md bg-slate-800 text-slate-300">0</span>
+        </div>
+        <button id="selectAllScopeBtn" onclick="selectScope(null)"
+          class="text-[11px] font-medium text-indigo-400 hover:text-indigo-300 transition cursor-pointer">
+          Tümünü Seç
+        </button>
+      </div>
+
+      <!-- File List -->
+      <div id="fileList" class="flex-1 overflow-y-auto px-2.5 pb-3 space-y-1.5">
+        <!-- Populated by JS -->
+      </div>
+
+      <!-- Vector DB Stats Footer -->
+      <div class="p-3 border-t border-slate-800/80 bg-slate-900/50 text-[11px] text-slate-400 flex items-center justify-between">
+        <div class="flex items-center gap-1.5">
+          <i data-lucide="database" class="w-3.5 h-3.5 text-emerald-400"></i>
+          <span>ChromaDB: <strong id="totalChunksStat" class="text-slate-200">0</strong> parça</span>
+        </div>
+        <span id="providerMiniLabel" class="font-mono text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-300">gemini</span>
+      </div>
+    </aside>
+
+    <!-- Right Workspace: Tabs & Generative AI Tools -->
+    <main class="flex-1 flex flex-col overflow-hidden bg-obsidian">
+
+      <!-- Tab Navigation -->
+      <div class="h-12 shrink-0 border-b border-slate-800/80 px-2.5 lg:px-4 flex items-center justify-between gap-2 lg:gap-4 bg-surface/40 overflow-x-auto">
+        <nav class="flex items-center gap-1 shrink-0" role="tablist">
+          <button data-tab="chat" onclick="switchTab('chat')"
+            class="tab-btn active flex items-center gap-1.5 px-2.5 lg:px-3.5 py-1.5 rounded-lg text-[11px] lg:text-xs font-medium whitespace-nowrap shrink-0 transition cursor-pointer">
+            <i data-lucide="message-square-sparkles" class="w-3.5 h-3.5"></i>
+            <span>RAG Sohbet</span>
+          </button>
+          <button data-tab="preview" onclick="switchTab('preview')"
+            class="tab-btn flex items-center gap-1.5 px-2.5 lg:px-3.5 py-1.5 rounded-lg text-[11px] lg:text-xs font-medium whitespace-nowrap shrink-0 transition cursor-pointer">
+            <i data-lucide="file-text" class="w-3.5 h-3.5"></i>
+            <span>Not Önizleme</span>
+          </button>
+          <button data-tab="summary" onclick="switchTab('summary')"
+            class="tab-btn flex items-center gap-1.5 px-2.5 lg:px-3.5 py-1.5 rounded-lg text-[11px] lg:text-xs font-medium whitespace-nowrap shrink-0 transition cursor-pointer">
+            <i data-lucide="sparkles" class="w-3.5 h-3.5"></i>
+            <span>Otomatik Özet</span>
+          </button>
+          <button data-tab="study" onclick="switchTab('study')"
+            class="tab-btn flex items-center gap-1.5 px-2.5 lg:px-3.5 py-1.5 rounded-lg text-[11px] lg:text-xs font-medium whitespace-nowrap shrink-0 transition cursor-pointer">
+            <i data-lucide="layers" class="w-3.5 h-3.5"></i>
+            <span>Flashcard &amp; Quiz</span>
+          </button>
+        </nav>
+
+        <!-- Active Scope Pill in Workspace -->
+        <div class="hidden md:flex items-center gap-2 text-xs">
+          <span class="text-slate-500">Kaynak Kapsamı:</span>
+          <select id="workspaceScopeSelect" onchange="selectScope(this.value || null)"
+            class="bg-slate-900 border border-slate-700/80 rounded-lg px-2.5 py-1 text-xs text-slate-200 focus:outline-none focus:border-indigo-500">
+            <option value="">Tüm Notlar</option>
+          </select>
+        </div>
+      </div>
+
+      <!-- TAB 1: RAG CHAT -->
+      <section id="tab-chat" class="tab-panel flex-1 flex flex-col overflow-hidden">
+        <div id="chatMessages" class="flex-1 overflow-y-auto p-4 sm:p-6 space-y-5">
+          <!-- Welcome Empty State -->
+          <div id="chatWelcome" class="max-w-2xl mx-auto mt-6 text-center space-y-5">
+            <div class="w-14 h-14 mx-auto rounded-2xl bg-indigo-500/15 border border-indigo-500/30 flex items-center justify-center">
+              <i data-lucide="bot" class="w-7 h-7 text-indigo-400"></i>
+            </div>
+            <div>
+              <h2 class="text-lg font-semibold text-white">Notlarınla Sohbet Et (RAG)</h2>
+              <p class="text-sm text-slate-400 mt-1">
+                Sadece yüklediğin ders notlarına dayanarak yanıt üretirim ve her cevabın altında kaynak dosya ile bölüm alıntısını gösteririm.
+              </p>
+            </div>
+            <div class="grid sm:grid-cols-2 gap-2.5 text-left">
+              <button onclick="askSuggestedQuestion(this)"
+                class="p-3 rounded-xl bg-slate-900/70 hover:bg-slate-800/80 border border-slate-800 hover:border-indigo-500/40 text-xs text-slate-300 transition text-left cursor-pointer">
+                "RAG mimarisi nasıl çalışır ve LLM halüsinasyonlarını nasıl azaltır?"
+              </button>
+              <button onclick="askSuggestedQuestion(this)"
+                class="p-3 rounded-xl bg-slate-900/70 hover:bg-slate-800/80 border border-slate-800 hover:border-indigo-500/40 text-xs text-slate-300 transition text-left cursor-pointer">
+                "Deadlock (ölümcül kilitlenme) oluşması için gereken 4 Coffman koşulu nedir?"
+              </button>
+              <button onclick="askSuggestedQuestion(this)"
+                class="p-3 rounded-xl bg-slate-900/70 hover:bg-slate-800/80 border border-slate-800 hover:border-indigo-500/40 text-xs text-slate-300 transition text-left cursor-pointer">
+                "Round Robin ile SJF CPU zamanlama algoritmalarını karşılaştır."
+              </button>
+              <button onclick="askSuggestedQuestion(this)"
+                class="p-3 rounded-xl bg-slate-900/70 hover:bg-slate-800/80 border border-slate-800 hover:border-indigo-500/40 text-xs text-slate-300 transition text-left cursor-pointer">
+                "Denetimli ve denetimsiz makine öğrenmesi arasındaki farklar nelerdir?"
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Chat Input Bar -->
+        <div class="shrink-0 p-3 sm:p-4 border-t border-slate-800/80 bg-surface/60">
+          <form id="chatForm" onsubmit="sendChatMessage(event)" class="max-w-4xl mx-auto flex items-end gap-2.5">
+            <div class="flex-1 relative">
+              <textarea id="chatInput" rows="1" placeholder="Notların hakkında bir soru sor... (Enter ile gönder, Shift+Enter yeni satır)"
+                class="w-full resize-none rounded-xl bg-slate-900 border border-slate-700/80 focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 px-4 py-3 text-sm text-slate-100 placeholder-slate-500 focus:outline-none max-h-36"></textarea>
+            </div>
+            <button id="chatClearBtn" type="button" onclick="clearChat()" title="Sohbeti Temizle"
+              class="h-11 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-400 hover:text-slate-200 transition cursor-pointer">
+              <i data-lucide="trash-2" class="w-4 h-4"></i>
+            </button>
+            <button id="chatSendBtn" type="submit"
+              class="h-11 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white font-medium text-sm flex items-center gap-2 transition shadow-lg shadow-indigo-500/20 cursor-pointer">
+              <span>Gönder</span>
+              <i data-lucide="send" class="w-4 h-4"></i>
+            </button>
+          </form>
+        </div>
+      </section>
+
+      <!-- TAB 2: FILE PREVIEW -->
+      <section id="tab-preview" class="tab-panel hidden flex-1 flex flex-col overflow-hidden">
+        <div id="previewEmpty" class="flex-1 flex flex-col items-center justify-center p-8 text-center">
+          <div class="w-12 h-12 rounded-xl bg-slate-800 flex items-center justify-center mb-3">
+            <i data-lucide="file-search" class="w-6 h-6 text-slate-400"></i>
+          </div>
+          <h3 class="text-base font-semibold text-white">Önizlemek için bir not seçin</h3>
+          <p class="text-xs text-slate-400 mt-1 max-w-md">
+            Sol paneldeki dosya listesinden herhangi bir dosyanın yanındaki göz ikonuna tıklayarak içeriğini okuyabilirsiniz.
+          </p>
+        </div>
+
+        <div id="previewContainer" class="hidden flex-1 flex flex-col overflow-hidden">
+          <div class="shrink-0 px-6 py-3 border-b border-slate-800/80 bg-slate-900/40 flex flex-wrap items-center justify-between gap-3">
+            <div class="flex items-center gap-3">
+              <span id="previewFilename" class="font-semibold text-sm text-white"></span>
+              <span id="previewIndexBadge" class="px-2 py-0.5 rounded-full text-[11px] font-medium"></span>
+            </div>
+            <div class="flex items-center gap-4 text-xs text-slate-400">
+              <span id="previewMetaStats"></span>
+              <button onclick="reindexSelectedPreview()" class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition cursor-pointer">
+                <i data-lucide="refresh-cw" class="w-3 h-3"></i>
+                <span>Bu Dosyayı İndeksle</span>
+              </button>
+            </div>
+          </div>
+          <div class="flex-1 overflow-y-auto p-6">
+            <div id="previewBody" class="max-w-4xl mx-auto prose-pkm bg-surface/70 border border-slate-800/80 rounded-2xl p-6"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 3: AUTO SUMMARY -->
+      <section id="tab-summary" class="tab-panel hidden flex-1 flex flex-col overflow-hidden">
+        <div class="shrink-0 px-6 py-4 border-b border-slate-800/80 bg-surface/40 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 class="text-sm font-semibold text-white">Yapılandırılmış Otomatik Özet</h2>
+            <p class="text-xs text-slate-400">Seçilen notun veya tüm ders klasörünün ana kavramlarını maddeler halinde özetleyin.</p>
+          </div>
+          <div class="flex items-center gap-2">
+            <button id="copySummaryBtn" onclick="copySummary()" class="hidden items-center gap-1.5 px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-200 transition cursor-pointer">
+              <i data-lucide="copy" class="w-3.5 h-3.5"></i>
+              <span>Kopyala</span>
+            </button>
+            <button id="generateSummaryBtn" onclick="runGenerateSummary()"
+              class="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold transition shadow-lg shadow-indigo-500/20 cursor-pointer">
+              <i data-lucide="sparkles" class="w-3.5 h-3.5"></i>
+              <span>Özet Oluştur</span>
+            </button>
+          </div>
+        </div>
+
+        <div id="summaryContent" class="flex-1 overflow-y-auto p-6">
+          <div class="max-w-3xl mx-auto mt-8 text-center text-slate-400 space-y-3">
+            <div class="w-12 h-12 mx-auto rounded-xl bg-indigo-500/10 border border-indigo-500/20 flex items-center justify-center">
+              <i data-lucide="book-open-check" class="w-6 h-6 text-indigo-400"></i>
+            </div>
+            <p class="text-sm text-slate-300 font-medium">Tek tıkla ders özeti çıkarmaya hazır</p>
+            <p class="text-xs text-slate-500">Sağ üstten kaynak kapsamını seçip "Özet Oluştur" butonuna tıklayın.</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 4: FLASHCARDS & QUIZ STUDIO -->
+      <section id="tab-study" class="tab-panel hidden flex-1 flex flex-col overflow-hidden">
+        <!-- Studio Mode Bar -->
+        <div class="shrink-0 px-6 py-3.5 border-b border-slate-800/80 bg-surface/40 flex flex-wrap items-center justify-between gap-3">
+          <div class="inline-flex rounded-xl bg-slate-900 p-1 border border-slate-800">
+            <button id="modeFlashcardBtn" onclick="switchStudyMode('flashcards')"
+              class="px-3.5 py-1.5 rounded-lg text-xs font-semibold transition bg-indigo-600 text-white cursor-pointer">
+              Flashcards (Çalışma Kartları)
+            </button>
+            <button id="modeQuizBtn" onclick="switchStudyMode('quiz')"
+              class="px-3.5 py-1.5 rounded-lg text-xs font-semibold transition text-slate-400 hover:text-white cursor-pointer">
+              Çoktan Seçmeli Quiz
+            </button>
+          </div>
+
+          <div id="flashcardControls" class="flex items-center gap-2">
+            <label class="text-xs text-slate-400">Kart Sayısı:</label>
+            <select id="flashcardCount" class="bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-200">
+              <option value="5">5 Kart</option>
+              <option value="8" selected>8 Kart</option>
+              <option value="12">12 Kart</option>
+            </select>
+            <button id="generateFlashcardsBtn" onclick="runGenerateFlashcards()"
+              class="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold transition cursor-pointer">
+              <i data-lucide="wand-2" class="w-3.5 h-3.5"></i>
+              <span>Kartları Üret</span>
+            </button>
+          </div>
+
+          <div id="quizControls" class="hidden flex items-center gap-2">
+            <label class="text-xs text-slate-400">Soru Sayısı:</label>
+            <select id="quizCount" class="bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-200">
+              <option value="3">3 Soru</option>
+              <option value="5" selected>5 Soru</option>
+              <option value="8">8 Soru</option>
+            </select>
+            <button id="generateQuizBtn" onclick="runGenerateQuiz()"
+              class="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition cursor-pointer">
+              <i data-lucide="check-circle-2" class="w-3.5 h-3.5"></i>
+              <span>Quiz Oluştur</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Flashcards View -->
+        <div id="flashcardsView" class="flex-1 overflow-y-auto p-6">
+          <div id="flashcardsStage" class="max-w-2xl mx-auto">
+            <div class="mt-8 text-center text-slate-400 space-y-3">
+              <div class="w-12 h-12 mx-auto rounded-xl bg-indigo-500/10 border border-indigo-500/20 flex items-center justify-center">
+                <i data-lucide="flip-horizontal" class="w-6 h-6 text-indigo-400"></i>
+              </div>
+              <p class="text-sm text-slate-300 font-medium">Etkileşimli Flashcard Stüdyosu</p>
+              <p class="text-xs text-slate-500">Seçili notlardan tıklayınca dönen çalışma kartları üretmek için "Kartları Üret" butonuna basın.</p>
+            </div>
+          </div>
+        </div>
+
+        <!-- Quiz View -->
+        <div id="quizView" class="hidden flex-1 overflow-y-auto p-6">
+          <div id="quizStage" class="max-w-3xl mx-auto">
+            <div class="mt-8 text-center text-slate-400 space-y-3">
+              <div class="w-12 h-12 mx-auto rounded-xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center">
+                <i data-lucide="help-circle" class="w-6 h-6 text-emerald-400"></i>
+              </div>
+              <p class="text-sm text-slate-300 font-medium">Bilgini Test Et (Quiz)</p>
+              <p class="text-xs text-slate-500">Notlarından çoktan seçmeli sorular ve açıklamalı çözümler oluşturmak için "Quiz Oluştur" butonuna basın.</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+    </main>
+  </div>
+
+  <!-- Settings Modal -->
+  <div id="settingsModal" class="fixed inset-0 z-50 hidden items-center justify-center bg-black/70 backdrop-blur-sm p-4">
+    <div class="w-full max-w-lg rounded-2xl bg-surface border border-slate-700/80 shadow-2xl overflow-hidden">
+      <div class="px-5 py-4 border-b border-slate-800 flex items-center justify-between">
+        <div class="flex items-center gap-2.5">
+          <div class="w-8 h-8 rounded-lg bg-indigo-500/15 flex items-center justify-center">
+            <i data-lucide="settings" class="w-4 h-4 text-indigo-400"></i>
+          </div>
+          <div>
+            <h3 class="text-sm font-semibold text-white">Yapay Zeka &amp; Embedding Ayarları</h3>
+            <p class="text-[11px] text-slate-400">API anahtarları yerel sunucuda tutulur ve isteğe bağlı .env dosyasına kaydedilir.</p>
+          </div>
+        </div>
+        <button onclick="closeSettingsModal()" class="text-slate-400 hover:text-white p-1 cursor-pointer">
+          <i data-lucide="x" class="w-4 h-4"></i>
+        </button>
+      </div>
+
+      <form onsubmit="saveSettings(event)" class="p-5 space-y-4">
+        <!-- Provider Switcher -->
+        <div>
+          <label class="block text-xs font-medium text-slate-300 mb-1.5">Aktif Sağlayıcı (Provider)</label>
+          <div class="grid grid-cols-3 gap-2">
+            <button type="button" id="provGeminiBtn" onclick="selectProviderTab('gemini')"
+              class="px-2.5 py-2 rounded-xl border text-xs font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer">
+              <span>Gemini</span>
+            </button>
+            <button type="button" id="provOpenaiBtn" onclick="selectProviderTab('openai')"
+              class="px-2.5 py-2 rounded-xl border text-xs font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer">
+              <span>OpenAI</span>
+            </button>
+            <button type="button" id="provLocalBtn" onclick="selectProviderTab('local')"
+              class="px-2.5 py-2 rounded-xl border text-xs font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer">
+              <span>Anahtarsız</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Gemini Settings -->
+        <div id="geminiFields" class="space-y-3">
+          <div>
+            <div class="flex items-center justify-between mb-1">
+              <label class="text-xs font-medium text-slate-300">Gemini API Key</label>
+              <a href="https://aistudio.google.com/app/apikey" target="_blank" rel="noopener"
+                class="text-[11px] text-indigo-400 hover:underline">Ücretsiz Anahtar Al &rarr;</a>
+            </div>
+            <input id="geminiApiKeyInput" type="password" placeholder="AIza..."
+              class="w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-indigo-500 font-mono" />
+            <p id="geminiKeyHint" class="text-[11px] text-slate-500 mt-1"></p>
+          </div>
+          <div class="grid grid-cols-2 gap-3">
+            <div>
+              <label class="block text-xs font-medium text-slate-300 mb-1">Chat Modeli</label>
+              <input id="geminiChatModelInput" type="text" value="gemini-3.5-flash-lite"
+                class="w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-indigo-500 font-mono" />
+            </div>
+            <div>
+              <label class="block text-xs font-medium text-slate-300 mb-1">Embedding Modeli</label>
+              <input id="geminiEmbedModelInput" type="text" value="gemini-embedding-001"
+                class="w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-indigo-500 font-mono" />
+            </div>
+          </div>
+        </div>
+
+        <!-- OpenAI Settings -->
+        <div id="openaiFields" class="hidden space-y-3">
+          <div>
+            <label class="block text-xs font-medium text-slate-300 mb-1">OpenAI API Key</label>
+            <input id="openaiApiKeyInput" type="password" placeholder="sk-..."
+              class="w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-indigo-500 font-mono" />
+            <p id="openaiKeyHint" class="text-[11px] text-slate-500 mt-1"></p>
+          </div>
+          <div class="grid grid-cols-2 gap-3">
+            <div>
+              <label class="block text-xs font-medium text-slate-300 mb-1">Chat Modeli</label>
+              <input id="openaiChatModelInput" type="text" value="gpt-4o-mini"
+                class="w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-indigo-500 font-mono" />
+            </div>
+            <div>
+              <label class="block text-xs font-medium text-slate-300 mb-1">Embedding Modeli</label>
+              <input id="openaiEmbedModelInput" type="text" value="text-embedding-3-small"
+                class="w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-indigo-500 font-mono" />
+            </div>
+          </div>
+        </div>
+
+        <!-- Local Offline Settings -->
+        <div id="localFields" class="hidden rounded-xl bg-emerald-950/30 border border-emerald-500/30 p-3.5 space-y-1.5 text-xs">
+          <p class="font-semibold text-emerald-300">Çevrimdışı / Anahtarsız Mod (Tamamen Yerel)</p>
+          <p class="text-slate-300 leading-relaxed">
+            Hiçbir API anahtarı veya internet bağlantısı gerektirmez. Notlarınızı yerel n-gram vektörleriyle ChromaDB'de indeksler;
+            RAG araması, kaynak alıntıları, otomatik özet, flashcard ve quiz özelliklerini yerel metin analiziyle çalıştırır.
+          </p>
+        </div>
+
+        <label class="flex items-center gap-2 text-xs text-slate-300 cursor-pointer pt-1">
+          <input id="persistEnvCheckbox" type="checkbox" checked class="rounded border-slate-700 bg-slate-900 text-indigo-600 focus:ring-indigo-500" />
+          <span>Ayarları yerel <code class="text-indigo-300">.env</code> dosyasına kaydet</span>
+        </label>
+
+        <div class="pt-2 flex items-center justify-end gap-2 border-t border-slate-800">
+          <button type="button" onclick="closeSettingsModal()"
+            class="px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-300 cursor-pointer">
+            İptal
+          </button>
+          <button type="submit" id="saveSettingsBtn"
+            class="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white cursor-pointer">
+            Kaydet ve Uygula
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Toast Notification Container -->
+  <div id="toastContainer" class="fixed bottom-4 right-4 z-50 space-y-2 max-w-sm"></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

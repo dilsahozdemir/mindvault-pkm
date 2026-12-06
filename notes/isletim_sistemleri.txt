@@ -1,0 +1,41 @@
+İŞLETİM SİSTEMLERİ DERS NOTLARI
+
+BÖLÜM 1: İşletim Sistemine Giriş
+İşletim sistemi (Operating System - OS), bilgisayar donanımı ile kullanıcı ve uygulama yazılımları arasında aracı görevi gören sistem yazılımıdır. Temel amaçları şunlardır:
+1. Kullanıcı programlarını çalıştırmak ve problem çözümünü kolaylaştırmak.
+2. Bilgisayar sistemini verimli ve güvenli bir şekilde yönetmek.
+3. CPU, bellek, giriş/çıkış (I/O) cihazları ve dosya sistemleri gibi kaynakları adil biçimde paylaştırmak.
+
+Çekirdek (Kernel), işletim sisteminin donanımla doğrudan iletişim kuran ve sistem çağrılarını (system calls) yöneten en temel bileşenidir. Kullanıcı modu (User Mode) ve Çekirdek modu (Kernel Mode) ayrımı, sistem güvenliğini sağlar.
+
+BÖLÜM 2: Süreçler (Processes) ve İş Parçacıkları (Threads)
+Süreç (Process), çalışmakta olan bir programdır. Bellekte şu bölümlerden oluşur:
+- Text (Kod) Bölümü: Çalıştırılabilir makine komutları.
+- Data Bölümü: Global ve statik değişkenler.
+- Heap: Çalışma zamanında dinamik olarak ayrılan bellek.
+- Stack: Fonksiyon çağrıları, yerel değişkenler ve dönüş adresleri.
+
+Süreç Durumları: New (Yeni), Ready (Hazır), Running (Çalışıyor), Waiting/Blocked (Bekliyor), Terminated (Sonlandı).
+Bağlam Değiştirme (Context Switch): CPU'nun bir süreçten diğerine geçerken mevcut sürecin PCB (Process Control Block) bilgisini kaydedip yeni sürecin bilgisini yüklemesi işlemidir. Bağlam değiştirme saf ek yüktür (overhead), bu sırada faydalı iş yapılmaz.
+
+İş Parçacığı (Thread), bir süreç içinde bağımsız olarak zamanlanabilen en küçük yürütme birimidir. Aynı süreç içindeki thread'ler kod, veri ve açık dosyaları paylaşırken; kendi yığın (stack), yazmaç (register) ve program sayacına (program counter) sahiptirler.
+
+BÖLÜM 3: CPU Zamanlama (CPU Scheduling) Algoritmaları
+- FCFS (First-Come, First-Served): İlk gelen ilk hizmet alır. Basittir ancak uzun bir süreç kısa süreçleri bekletebilir (Convoy Effect).
+- SJF (Shortest Job First): En kısa çalışma süresine sahip sürece öncelik verir. Ortalama bekleme süresini minimize eder (optimaldir), ancak çalışma süresini önceden bilmek zordur.
+- Round Robin (RR): Her sürece sabit bir zaman dilimi (time quantum, örn. 10-100 ms) verir. Süre dolunca süreç hazır kuyruğunun sonuna alınır. Zaman paylaşımlı (time-sharing) sistemler için idealdir.
+- Öncelik Zamanlaması (Priority Scheduling): Yüksek öncelikli süreçler önce çalışır. Düşük öncelikli süreçlerin hiç çalışamaması riskine "açlık" (starvation) denir; çözümü ise zamanla önceliği artıran "yaşlandırma" (aging) tekniğidir.
+
+BÖLÜM 4: Eşzamanlılık ve Kilitlenme (Deadlock)
+Kritik Bölge (Critical Section), birden fazla sürecin ortak kaynağa eriştiği kod alanıdır. Yarış durumunu (race condition) önlemek için Mutex (kilit) ve Semafor (Semaphore) kullanılır.
+
+Ölümcül Kilitlenme (Deadlock) oluşması için 4 Coffman koşulunun aynı anda sağlanması gerekir:
+1. Karşılıklı Dışlama (Mutual Exclusion): Kaynak aynı anda yalnızca bir süreç tarafından kullanılabilir.
+2. Tut ve Bekle (Hold and Wait): Bir süreci elinde tutarken başka bir kaynağı bekleme.
+3. Kesintisiz Kullanım (No Preemption): Kaynaklar zorla geri alınamaz.
+4. Döngüsel Bekleme (Circular Wait): Süreçler birbirlerinin elindeki kaynakları döngüsel bir zincir halinde bekler.
+
+BÖLÜM 5: Bellek Yönetimi ve Sanal Bellek
+Sayfalama (Paging), fiziksel belleği sabit boyutlu çerçevelere (frames), mantıksal belleği ise aynı boyuttaki sayfalara (pages) bölerek dış parçalanmayı (external fragmentation) ortadan kaldırır. Sayfa Tablosu (Page Table) ve hızlı adres çevirisi için TLB (Translation Lookaside Buffer) önbelleği kullanılır.
+
+Sanal Bellek (Virtual Memory), fiziksel RAM'den daha büyük programların çalıştırılabilmesini sağlar. Yalnızca ihtiyaç duyulan sayfalar belleğe yüklenir (Demand Paging). İstenen sayfa RAM'de yoksa Page Fault (Sayfa Hatası) oluşur ve diskten getirilir. Sayfa değiştirme algoritmaları: FIFO, Optimal (OPT) ve LRU (Least Recently Used - En Az Yakın Zamanda Kullanılan). Çok sık sayfa hatası oluşup CPU'nun iş yapamaz hale gelmesine "Thrashing" denir.
