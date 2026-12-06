@@ -2,6 +2,38 @@ from typing import List, Literal, Optional
 from pydantic import BaseModel, Field
 
 
+class AuthStatusResponse(BaseModel):
+    has_users: bool
+    has_admin: bool
+    authenticated: bool
+    user: Optional["UserPublicInfo"] = None
+
+
+class RegisterRequest(BaseModel):
+    username: str = Field(..., min_length=3, max_length=32)
+    password: str = Field(..., min_length=4, max_length=128)
+    full_name: Optional[str] = ""
+
+
+class LoginRequest(BaseModel):
+    username: str = Field(..., min_length=1)
+    password: str = Field(..., min_length=1)
+
+
+class UserPublicInfo(BaseModel):
+    id: int
+    username: str
+    full_name: str
+    role: Literal["admin", "user"]
+    created_at: str
+    last_login_at: Optional[str] = None
+
+
+class AuthResponse(BaseModel):
+    access_token: str
+    user: UserPublicInfo
+
+
 class SettingsResponse(BaseModel):
     provider: Literal["gemini", "openai", "local"]
     gemini_api_key_set: bool

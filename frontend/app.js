@@ -1,6 +1,8 @@
 const state = {
+  user: null,
+  authMode: 'login',
   files: [],
-  selectedScope: null, // null = Tüm Notlar, string = filename
+  selectedScope: null,
   previewFilename: null,
   settings: null,
   modalProvider: 'gemini',
@@ -11,11 +13,10 @@ const state = {
   flashcardFlipped: false,
   flashcardKnown: new Set(),
   quizQuestions: [],
-  quizAnswers: {}, // { qIdx: optionIdx }
+  quizAnswers: {},
   studyMode: 'flashcards',
 };
 
-// Configure Marked.js safely
 if (window.marked) {
   marked.setOptions({ breaks: true, gfm: true });
 }
@@ -40,6 +41,21 @@ function formatBytes(bytes) {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
+function formatDate(isoStr) {
+  if (!isoStr) return '—';
+  try {
+    return new Date(isoStr).toLocaleString('tr-TR', {
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  } catch {
+    return isoStr;
+  }
+}
+
 function showToast(message, type = 'info') {
   const container = document.getElementById('toastContainer');
   const colors = {
@@ -60,12 +76,23 @@ function showToast(message, type = 'info') {
 }
 
 async function apiFetch(url, options = {}) {
-  const res = await fetch(url, options);
+  const token = localStorage.getItem('mindvault_token');
+  const headers = new Headers(options.headers || {});
+  if (token && !headers.has('Authorization')) {
+    headers.set('Authorization', `Bearer ${token}`);
+  }
+
+  const res = await fetch(url, { ...options, headers, credentials: 'same-origin' });
   let data = null;
   try {
     data = await res.json();
   } catch {
     data = null;
+  }
+
+  if (res.status === 401 && !url.startsWith('/api/auth/')) {
+    handleUnauthorized();
+    throw new Error((data && data.detail) || 'Oturum gerekli.');
   }
 
   if (!res.ok) {
@@ -80,14 +107,159 @@ async function apiFetch(url, options = {}) {
   return data;
 }
 
-// ---------------- Initialization ----------------
+// ---------------- Initialization & Auth ----------------
 document.addEventListener('DOMContentLoaded', async () => {
   initDropZone();
   initChatTextarea();
   switchTab('chat');
-  await Promise.all([loadSettings(), loadFiles()]);
+  await checkAuthAndBoot();
   if (window.lucide) lucide.createIcons();
 });
+
+async function checkAuthAndBoot() {
+  try {
+    const status = await apiFetch('/api/auth/status');
+    const notice = document.getElementById('firstAdminNotice');
+    if (notice) {
+      notice.classList.toggle('hidden', status.has_admin);
+    }
+
+    if (status.authenticated && status.user) {
+      await onAuthenticated(status.user);
+    } else {
+      switchAuthTab(status.has_users ? 'login' : 'register');
+      openAuthModal();
+    }
+  } catch (err) {
+    console.error('Auth status error:', err);
+    openAuthModal();
+  }
+}
+
+function handleUnauthorized() {
+  localStorage.removeItem('mindvault_token');
+  state.user = null;
+  openAuthModal();
+}
+
+function openAuthModal() {
+  const modal = document.getElementById('authModal');
+  modal.classList.remove('hidden');
+  modal.classList.add('flex');
+  document.getElementById('authErrorBox').classList.add('hidden');
+  if (window.lucide) lucide.createIcons();
+}
+
+function closeAuthModal() {
+  const modal = document.getElementById('authModal');
+  modal.classList.add('hidden');
+  modal.classList.remove('flex');
+}
+
+function switchAuthTab(mode) {
+  state.authMode = mode;
+  const loginBtn = document.getElementById('authTabLogin');
+  const regBtn = document.getElementById('authTabRegister');
+  const fullNameGrp = document.getElementById('authFullNameGroup');
+  const submitBtn = document.getElementById('authSubmitBtn');
+  document.getElementById('authErrorBox').classList.add('hidden');
+
+  if (mode === 'login') {
+    loginBtn.className = 'py-2 rounded-lg text-xs font-semibold transition bg-indigo-600 text-white cursor-pointer';
+    regBtn.className = 'py-2 rounded-lg text-xs font-semibold transition text-slate-400 hover:text-white cursor-pointer';
+    fullNameGrp.classList.add('hidden');
+    submitBtn.textContent = 'Giriş Yap';
+  } else {
+    regBtn.className = 'py-2 rounded-lg text-xs font-semibold transition bg-indigo-600 text-white cursor-pointer';
+    loginBtn.className = 'py-2 rounded-lg text-xs font-semibold transition text-slate-400 hover:text-white cursor-pointer';
+    fullNameGrp.classList.remove('hidden');
+    submitBtn.textContent = 'Hesap Oluştur ve Başla';
+  }
+}
+
+async function submitAuthForm(e) {
+  e.preventDefault();
+  const errBox = document.getElementById('authErrorBox');
+  const btn = document.getElementById('authSubmitBtn');
+  errBox.classList.add('hidden');
+  btn.disabled = true;
+
+  const username = document.getElementById('authUsername').value.trim();
+  const password = document.getElementById('authPassword').value;
+  const fullName = document.getElementById('authFullName').value.trim();
+
+  try {
+    const endpoint = state.authMode === 'login' ? '/api/auth/login' : '/api/auth/register';
+    const payload =
+      state.authMode === 'login'
+        ? { username, password }
+        : { username, password, full_name: fullName };
+
+    const res = await apiFetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+
+    if (res.access_token) {
+      localStorage.setItem('mindvault_token', res.access_token);
+    }
+    closeAuthModal();
+    await onAuthenticated(res.user);
+    showToast(`Hoş geldiniz, ${res.user.username}!`, 'success');
+  } catch (err) {
+    errBox.textContent = err.message;
+    errBox.classList.remove('hidden');
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function onAuthenticated(user) {
+  state.user = user;
+  state.selectedScope = null;
+  state.previewFilename = null;
+  clearChat();
+
+  const badge = document.getElementById('userHeaderBadge');
+  const nameEl = document.getElementById('userHeaderName');
+  const roleBadge = document.getElementById('userRoleBadge');
+  const adminTabBtn = document.getElementById('adminTabBtn');
+  const persistEnvRow = document.getElementById('persistEnvRow');
+
+  badge.classList.remove('hidden');
+  badge.classList.add('flex');
+  nameEl.textContent = user.username;
+
+  const isAdmin = user.role === 'admin';
+  roleBadge.classList.toggle('hidden', !isAdmin);
+  adminTabBtn.classList.toggle('hidden', !isAdmin);
+  adminTabBtn.classList.toggle('flex', isAdmin);
+  if (persistEnvRow) persistEnvRow.classList.toggle('hidden', !isAdmin);
+
+  await Promise.all([loadSettings(), loadFiles()]);
+  if (isAdmin) {
+    loadAdminOverview();
+  }
+  if (window.lucide) lucide.createIcons();
+}
+
+async function logoutUser() {
+  try {
+    await apiFetch('/api/auth/logout', { method: 'POST' });
+  } catch {
+    // ignore
+  }
+  localStorage.removeItem('mindvault_token');
+  state.user = null;
+  state.files = [];
+  renderFileList();
+  clearChat();
+  document.getElementById('userHeaderBadge').classList.add('hidden');
+  document.getElementById('adminTabBtn').classList.add('hidden');
+  switchTab('chat');
+  await checkAuthAndBoot();
+}
 
 // ---------------- Settings Modal ----------------
 async function loadSettings() {
@@ -239,7 +411,6 @@ async function saveSettings(e) {
     showToast('Ayarlar başarıyla güncellendi!', 'success');
     await loadFiles();
 
-    // If key is now active and there are unindexed files, offer or run indexing smoothly
     const hasUnindexed = state.files.some((f) => !f.indexed);
     if (state.settings.active_key_configured && hasUnindexed) {
       await reindexAllNotes();
@@ -254,13 +425,16 @@ async function saveSettings(e) {
 
 // ---------------- File Management & Indexing ----------------
 async function loadFiles() {
+  if (!state.user) return;
   try {
     const files = await apiFetch('/api/files');
     state.files = files;
     renderFileList();
     renderScopeSelect();
   } catch (err) {
-    showToast(`Dosyalar yüklenemedi: ${err.message}`, 'error');
+    if (!err.message.includes('Oturum')) {
+      showToast(`Dosyalar yüklenemedi: ${err.message}`, 'error');
+    }
   }
 }
 
@@ -275,9 +449,6 @@ function renderScopeSelect() {
     select.appendChild(opt);
   });
   select.value = current;
-
-  const headerLabel = document.getElementById('headerScopeLabel');
-  headerLabel.textContent = state.selectedScope || 'Tüm Notlar';
 }
 
 function selectScope(filename) {
@@ -411,7 +582,7 @@ async function uploadFileList(fileList) {
     formData.append('files', file);
   }
 
-  showToast('Dosyalar yükleniyor...', 'info');
+  showToast('Dosyalar kişisel alanınıza yükleniyor...', 'info');
   try {
     const res = await apiFetch('/api/files/upload', {
       method: 'POST',
@@ -428,7 +599,7 @@ async function uploadFileList(fileList) {
 }
 
 async function deleteFile(filename) {
-  if (!confirm(`"${filename}" dosyasını ve vektör indeksindeki parçalarını silmek istediğinize emin misiniz?`)) {
+  if (!confirm(`"${filename}" dosyasını ve vektör indeksinizdeki parçalarını silmek istediğinize emin misiniz?`)) {
     return;
   }
   try {
@@ -461,7 +632,7 @@ async function reindexSingleFile(filename) {
 async function reindexAllNotes() {
   const btn = document.getElementById('reindexAllBtn');
   btn.disabled = true;
-  showToast('Tüm notlar ChromaDB ile yeniden indeksleniyor...', 'info');
+  showToast('Notlarınız ChromaDB ile yeniden indeksleniyor...', 'info');
   try {
     const res = await apiFetch('/api/index', { method: 'POST' });
     showToast(res.message, 'success');
@@ -476,14 +647,21 @@ async function reindexAllNotes() {
 // ---------------- Tabs ----------------
 function switchTab(tabName) {
   document.querySelectorAll('.tab-panel').forEach((p) => p.classList.add('hidden'));
-  document.getElementById(`tab-${tabName}`).classList.remove('hidden');
+  const target = document.getElementById(`tab-${tabName}`);
+  if (target) target.classList.remove('hidden');
 
   document.querySelectorAll('.tab-btn').forEach((btn) => {
     const isActive = btn.dataset.tab === tabName;
+    const isHiddenAdmin = btn.id === 'adminTabBtn' && state.user?.role !== 'admin';
+    if (isHiddenAdmin) return;
     btn.className = isActive
       ? 'tab-btn active flex items-center gap-1.5 px-2.5 lg:px-3.5 py-1.5 rounded-lg text-[11px] lg:text-xs font-semibold whitespace-nowrap shrink-0 transition cursor-pointer bg-indigo-600/20 text-indigo-300 border border-indigo-500/30'
       : 'tab-btn flex items-center gap-1.5 px-2.5 lg:px-3.5 py-1.5 rounded-lg text-[11px] lg:text-xs font-medium whitespace-nowrap shrink-0 transition cursor-pointer text-slate-400 hover:text-slate-200 hover:bg-slate-800/60 border border-transparent';
   });
+
+  if (tabName === 'admin' && state.user?.role === 'admin') {
+    loadAdminOverview();
+  }
 }
 
 // ---------------- File Preview ----------------
@@ -493,29 +671,33 @@ async function previewFile(filename) {
 
   try {
     const data = await apiFetch(`/api/files/${encodeURIComponent(filename)}/content`);
-    document.getElementById('previewEmpty').classList.add('hidden');
-    document.getElementById('previewContainer').classList.remove('hidden');
-
-    document.getElementById('previewFilename').textContent = data.filename;
-    const badge = document.getElementById('previewIndexBadge');
-    if (data.indexed) {
-      badge.className = 'px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-emerald-500/15 text-emerald-300 border border-emerald-500/30';
-      badge.textContent = `İndekslendi • ${data.chunk_count} parça`;
-    } else {
-      badge.className = 'px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-amber-500/15 text-amber-300 border border-amber-500/30';
-      badge.textContent = 'Henüz İndekslenmedi';
-    }
-
-    document.getElementById('previewMetaStats').textContent = `${data.char_count.toLocaleString('tr-TR')} karakter • ${formatBytes(data.size_bytes)}`;
-
-    const body = document.getElementById('previewBody');
-    if (data.extension === '.md') {
-      body.innerHTML = renderMarkdown(data.content);
-    } else {
-      body.innerHTML = `<pre class="whitespace-pre-wrap text-sm leading-relaxed text-slate-200 font-sans">${escapeHtml(data.content)}</pre>`;
-    }
+    renderPreviewData(data);
   } catch (err) {
     showToast(err.message, 'error');
+  }
+}
+
+function renderPreviewData(data) {
+  document.getElementById('previewEmpty').classList.add('hidden');
+  document.getElementById('previewContainer').classList.remove('hidden');
+
+  document.getElementById('previewFilename').textContent = data.filename;
+  const badge = document.getElementById('previewIndexBadge');
+  if (data.indexed) {
+    badge.className = 'px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-emerald-500/15 text-emerald-300 border border-emerald-500/30';
+    badge.textContent = `İndekslendi • ${data.chunk_count} parça`;
+  } else {
+    badge.className = 'px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-amber-500/15 text-amber-300 border border-amber-500/30';
+    badge.textContent = 'Henüz İndekslenmedi';
+  }
+
+  document.getElementById('previewMetaStats').textContent = `${data.char_count.toLocaleString('tr-TR')} karakter • ${formatBytes(data.size_bytes)}`;
+
+  const body = document.getElementById('previewBody');
+  if (data.extension === '.md') {
+    body.innerHTML = renderMarkdown(data.content);
+  } else {
+    body.innerHTML = `<pre class="whitespace-pre-wrap text-sm leading-relaxed text-slate-200 font-sans">${escapeHtml(data.content)}</pre>`;
   }
 }
 
@@ -625,7 +807,7 @@ function showChatTyping() {
       <span class="w-2 h-2 rounded-full bg-indigo-400 typing-dot"></span>
       <span class="w-2 h-2 rounded-full bg-indigo-400 typing-dot"></span>
       <span class="w-2 h-2 rounded-full bg-indigo-400 typing-dot"></span>
-      <span class="text-xs text-slate-400 ml-2">Notlar taranıyor...</span>
+      <span class="text-xs text-slate-400 ml-2">Notlarınız taranıyor...</span>
     </div>
   `;
   box.appendChild(el);
@@ -665,7 +847,7 @@ async function sendChatMessage(e) {
     appendChatBubble('assistant', res.answer, res.citations);
     state.chatHistory.push({ role: 'user', content: question });
     state.chatHistory.push({ role: 'assistant', content: res.answer });
-    await loadFiles(); // Refresh indexed status in case auto-indexing ran
+    await loadFiles();
   } catch (err) {
     hideChatTyping();
     if (err.message !== 'API_KEY_MISSING') {
@@ -687,7 +869,8 @@ async function runGenerateSummary() {
   container.innerHTML = `
     <div class="max-w-3xl mx-auto mt-12 text-center space-y-3">
       <div class="w-10 h-10 mx-auto border-2 border-indigo-500 border-t-transparent rounded-full animate-spin"></div>
-      <p class="text-xs text-slate-400">Yapay zeka notları analiz edip yapılandırılmış özet oluşturuyor...</p>
+      <p class="text-xs text-slate-300 font-medium">Tüm sayfalar ve bölümler taranarak tam özet oluşturuluyor...</p>
+      <p class="text-[11px] text-slate-500">Büyük PDF dosyalarında tüm sayfaların eksiksiz işlenmesi 10–25 saniye sürebilir.</p>
     </div>
   `;
 
@@ -768,7 +951,7 @@ async function runGenerateFlashcards() {
   stage.innerHTML = `
     <div class="mt-12 text-center space-y-3">
       <div class="w-10 h-10 mx-auto border-2 border-indigo-500 border-t-transparent rounded-full animate-spin"></div>
-      <p class="text-xs text-slate-400">${count} adet çalışma kartı oluşturuluyor...</p>
+      <p class="text-xs text-slate-400">Tüm sayfalar taranarak ${count} adet çalışma kartı oluşturuluyor...</p>
     </div>
   `;
 
@@ -819,11 +1002,9 @@ function renderFlashcardsStage(scopeLabel = state.selectedScope || 'Tüm Notlar'
         </div>
       </div>
 
-      <!-- 3D Flip Card -->
       <div class="flashcard-perspective h-72 sm:h-80">
         <div id="activeFlashcardInner" onclick="flipActiveFlashcard()"
           class="flashcard-inner ${state.flashcardFlipped ? 'is-flipped' : ''}">
-          <!-- Front -->
           <div class="flashcard-face bg-gradient-to-br from-surface to-card border border-slate-700/80 p-7 flex flex-col justify-between shadow-2xl">
             <div class="flex items-center justify-between">
               <span class="px-2.5 py-1 rounded-md bg-indigo-500/15 border border-indigo-500/30 text-[11px] font-medium text-indigo-300">
@@ -842,7 +1023,6 @@ function renderFlashcardsStage(scopeLabel = state.selectedScope || 'Tüm Notlar'
             </div>
           </div>
 
-          <!-- Back -->
           <div class="flashcard-face flashcard-back bg-gradient-to-br from-indigo-950/90 to-slate-900 border border-indigo-500/40 p-7 flex flex-col justify-between shadow-2xl">
             <div class="flex items-center justify-between">
               <span class="px-2.5 py-1 rounded-md bg-emerald-500/15 border border-emerald-500/30 text-[11px] font-medium text-emerald-300">
@@ -863,7 +1043,6 @@ function renderFlashcardsStage(scopeLabel = state.selectedScope || 'Tüm Notlar'
         </div>
       </div>
 
-      <!-- Navigation & Mastery Controls -->
       <div class="flex items-center justify-between gap-3">
         <button onclick="prevFlashcard()" class="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-200 flex items-center gap-1.5 cursor-pointer">
           <i data-lucide="chevron-left" class="w-4 h-4"></i> Önceki
@@ -883,7 +1062,6 @@ function renderFlashcardsStage(scopeLabel = state.selectedScope || 'Tüm Notlar'
         </button>
       </div>
 
-      <!-- Card Dots -->
       <div class="flex flex-wrap justify-center gap-1.5 pt-2">
         ${state.flashcards
           .map((_, idx) => {
@@ -957,7 +1135,7 @@ async function runGenerateQuiz() {
   stage.innerHTML = `
     <div class="mt-12 text-center space-y-3">
       <div class="w-10 h-10 mx-auto border-2 border-emerald-500 border-t-transparent rounded-full animate-spin"></div>
-      <p class="text-xs text-slate-400">${count} soruluk çoktan seçmeli test hazırlanıyor...</p>
+      <p class="text-xs text-slate-400">Tüm sayfalar taranarak ${count} soruluk çoktan seçmeli test hazırlanıyor...</p>
     </div>
   `;
 
@@ -1075,4 +1253,189 @@ function answerQuizQuestion(qIdx, optIdx) {
 function resetQuizAnswers() {
   state.quizAnswers = {};
   renderQuizStage();
+}
+
+// ---------------- Admin Panel (SQLite Data Structure & Audit) ----------------
+async function loadAdminOverview() {
+  if (state.user?.role !== 'admin') return;
+  const container = document.getElementById('adminPanelContent');
+  try {
+    const data = await apiFetch('/api/admin/overview');
+    const st = data.stats;
+
+    const usersRows = (data.users || [])
+      .map(
+        (u) => `
+        <tr class="border-t border-slate-800/80 hover:bg-slate-900/50">
+          <td class="px-3 py-2.5 font-mono text-slate-400">#${u.id}</td>
+          <td class="px-3 py-2.5 font-medium text-white">${escapeHtml(u.username)}</td>
+          <td class="px-3 py-2.5 text-slate-300">${escapeHtml(u.full_name)}</td>
+          <td class="px-3 py-2.5">
+            <span class="px-2 py-0.5 rounded text-[10px] font-semibold ${
+              u.role === 'admin'
+                ? 'bg-amber-500/20 text-amber-300 border border-amber-500/30'
+                : 'bg-slate-800 text-slate-300'
+            }">${u.role === 'admin' ? 'Yönetici' : 'Kullanıcı'}</span>
+          </td>
+          <td class="px-3 py-2.5 text-slate-200">${u.doc_count} dosya (${u.total_chunks} parça)</td>
+          <td class="px-3 py-2.5 text-slate-400">${formatDate(u.last_login_at)}</td>
+          <td class="px-3 py-2.5 text-right">
+            ${
+              u.role !== 'admin'
+                ? `<button onclick="adminDeleteUser(${u.id}, '${escapeHtml(u.username)}')" class="px-2 py-1 rounded bg-rose-500/15 hover:bg-rose-500/30 text-rose-300 text-[11px] cursor-pointer">Sil</button>`
+                : '<span class="text-[11px] text-slate-500">—</span>'
+            }
+          </td>
+        </tr>`
+      )
+      .join('');
+
+    const docRows = (data.documents || [])
+      .map(
+        (d) => `
+        <tr class="border-t border-slate-800/80 hover:bg-slate-900/50">
+          <td class="px-3 py-2.5 font-medium text-indigo-300">${escapeHtml(d.username)}</td>
+          <td class="px-3 py-2.5 text-white">${escapeHtml(d.filename)}</td>
+          <td class="px-3 py-2.5 text-slate-400">${formatBytes(d.size_bytes)}</td>
+          <td class="px-3 py-2.5">
+            ${
+              d.indexed
+                ? `<span class="text-emerald-400 font-medium">${d.chunk_count} parça</span>`
+                : '<span class="text-amber-400">İndekslenmedi</span>'
+            }
+          </td>
+          <td class="px-3 py-2.5 text-slate-400">${formatDate(d.updated_at)}</td>
+          <td class="px-3 py-2.5 text-right space-x-1.5">
+            <button onclick="adminPreviewDoc(${d.user_id}, '${escapeHtml(d.filename)}')" class="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-indigo-300 text-[11px] cursor-pointer">Önizle</button>
+            <button onclick="adminDeleteDoc(${d.user_id}, '${escapeHtml(d.filename)}')" class="px-2 py-1 rounded bg-rose-500/15 hover:bg-rose-500/30 text-rose-300 text-[11px] cursor-pointer">Sil</button>
+          </td>
+        </tr>`
+      )
+      .join('');
+
+    const logRows = (data.logs || [])
+      .slice(0, 25)
+      .map(
+        (l) => `
+        <tr class="border-t border-slate-800/80">
+          <td class="px-3 py-2 text-slate-400 whitespace-nowrap">${formatDate(l.created_at)}</td>
+          <td class="px-3 py-2 font-medium text-indigo-300">${escapeHtml(l.username)}</td>
+          <td class="px-3 py-2 font-mono text-[11px] text-emerald-300">${escapeHtml(l.action)}</td>
+          <td class="px-3 py-2 text-slate-300">${escapeHtml(l.detail)}</td>
+        </tr>`
+      )
+      .join('');
+
+    container.innerHTML = `
+      <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <div class="rounded-xl bg-surface border border-slate-800 p-4">
+          <div class="text-[11px] text-slate-400">Toplam Kullanıcı</div>
+          <div class="text-2xl font-bold text-white mt-1">${st.total_users}</div>
+        </div>
+        <div class="rounded-xl bg-surface border border-slate-800 p-4">
+          <div class="text-[11px] text-slate-400">Tüm Kullanıcı Dosyaları</div>
+          <div class="text-2xl font-bold text-indigo-300 mt-1">${st.total_documents}</div>
+        </div>
+        <div class="rounded-xl bg-surface border border-slate-800 p-4">
+          <div class="text-[11px] text-slate-400">Toplam Vektör Parçası</div>
+          <div class="text-2xl font-bold text-emerald-300 mt-1">${st.total_chunks}</div>
+        </div>
+        <div class="rounded-xl bg-surface border border-slate-800 p-4">
+          <div class="text-[11px] text-slate-400">Toplam Depolama</div>
+          <div class="text-2xl font-bold text-slate-100 mt-1">${formatBytes(st.total_bytes)}</div>
+        </div>
+      </div>
+
+      <div class="rounded-2xl bg-surface border border-slate-800 overflow-hidden">
+        <div class="px-4 py-3 border-b border-slate-800 text-xs font-semibold text-white">Kayıtlı Kullanıcılar</div>
+        <div class="overflow-x-auto">
+          <table class="w-full text-left text-xs">
+            <thead class="bg-slate-900/70 text-slate-400">
+              <tr>
+                <th class="px-3 py-2">ID</th>
+                <th class="px-3 py-2">Kullanıcı Adı</th>
+                <th class="px-3 py-2">Ad Soyad</th>
+                <th class="px-3 py-2">Rol</th>
+                <th class="px-3 py-2">İçerik</th>
+                <th class="px-3 py-2">Son Giriş</th>
+                <th class="px-3 py-2 text-right">İşlem</th>
+              </tr>
+            </thead>
+            <tbody>${usersRows || '<tr><td colspan="7" class="p-4 text-center text-slate-500">Kullanıcı yok.</td></tr>'}</tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="rounded-2xl bg-surface border border-slate-800 overflow-hidden">
+        <div class="px-4 py-3 border-b border-slate-800 text-xs font-semibold text-white">Tüm Kullanıcıların Yüklediği Dosyalar</div>
+        <div class="overflow-x-auto">
+          <table class="w-full text-left text-xs">
+            <thead class="bg-slate-900/70 text-slate-400">
+              <tr>
+                <th class="px-3 py-2">Kullanıcı</th>
+                <th class="px-3 py-2">Dosya Adı</th>
+                <th class="px-3 py-2">Boyut</th>
+                <th class="px-3 py-2">İndeks</th>
+                <th class="px-3 py-2">Güncelleme</th>
+                <th class="px-3 py-2 text-right">İşlem</th>
+              </tr>
+            </thead>
+            <tbody>${docRows || '<tr><td colspan="6" class="p-4 text-center text-slate-500">Henüz dosya yok.</td></tr>'}</tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="rounded-2xl bg-surface border border-slate-800 overflow-hidden">
+        <div class="px-4 py-3 border-b border-slate-800 text-xs font-semibold text-white">Son Sistem Aktiviteleri</div>
+        <div class="overflow-x-auto">
+          <table class="w-full text-left text-xs">
+            <thead class="bg-slate-900/70 text-slate-400">
+              <tr>
+                <th class="px-3 py-2">Tarih</th>
+                <th class="px-3 py-2">Kullanıcı</th>
+                <th class="px-3 py-2">İşlem</th>
+                <th class="px-3 py-2">Detay</th>
+              </tr>
+            </thead>
+            <tbody>${logRows || '<tr><td colspan="4" class="p-4 text-center text-slate-500">Kayıt yok.</td></tr>'}</tbody>
+          </table>
+        </div>
+      </div>
+    `;
+  } catch (err) {
+    container.innerHTML = `<div class="p-4 rounded-xl bg-rose-950/50 border border-rose-500/30 text-xs text-rose-200">${escapeHtml(err.message)}</div>`;
+  }
+}
+
+async function adminPreviewDoc(userId, filename) {
+  try {
+    const data = await apiFetch(`/api/admin/users/${userId}/files/${encodeURIComponent(filename)}/content`);
+    switchTab('preview');
+    renderPreviewData(data);
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+}
+
+async function adminDeleteDoc(userId, filename) {
+  if (!confirm(`Kullanıcı #${userId} içindeki "${filename}" dosyasını silmek istediğinize emin misiniz?`)) return;
+  try {
+    await apiFetch(`/api/admin/users/${userId}/files/${encodeURIComponent(filename)}`, { method: 'DELETE' });
+    showToast('Dosya yönetici tarafından silindi.', 'success');
+    loadAdminOverview();
+    loadFiles();
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+}
+
+async function adminDeleteUser(userId, username) {
+  if (!confirm(`"${username}" kullanıcısını ve tüm dosyalarını kalıcı olarak silmek istiyor musunuz?`)) return;
+  try {
+    await apiFetch(`/api/admin/users/${userId}`, { method: 'DELETE' });
+    showToast(`"${username}" silindi.`, 'success');
+    loadAdminOverview();
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
 }

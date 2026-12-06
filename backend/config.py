@@ -52,7 +52,15 @@ class AppConfig:
         )
 
         self.notes_dir: Path = _resolve_dir("NOTES_DIR", "notes")
+        self.users_notes_dir: Path = self.notes_dir / "users"
+        self.users_notes_dir.mkdir(parents=True, exist_ok=True)
         self.chroma_dir: Path = _resolve_dir("CHROMA_DIR", "chroma_db")
+        self.data_dir: Path = _resolve_dir("DATA_DIR", "data")
+        self.db_path: Path = self.data_dir / "mindvault.db"
+
+        self.admin_username: str = os.getenv("ADMIN_USERNAME", "").strip()
+        self.admin_password: str = os.getenv("ADMIN_PASSWORD", "").strip()
+        self.app_secret_key: str = os.getenv("APP_SECRET_KEY", "").strip()
 
     @property
     def active_api_key(self) -> str:
@@ -77,6 +85,11 @@ class AppConfig:
         if self.provider == "local":
             return "offline-extractive"
         return self.gemini_chat_model if self.provider == "gemini" else self.openai_chat_model
+
+    def get_user_notes_dir(self, user_id: int) -> Path:
+        p = self.users_notes_dir / f"user_{user_id}"
+        p.mkdir(parents=True, exist_ok=True)
+        return p
 
     def mask_key(self, key: str) -> str:
         if not key:

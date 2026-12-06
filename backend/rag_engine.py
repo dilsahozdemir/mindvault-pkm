@@ -3,7 +3,7 @@ import json
 import random
 import re
 from collections import Counter
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import chromadb
 import numpy as np
@@ -18,6 +18,7 @@ from .config import (
     DEFAULT_GEMINI_EMBEDDING_MODEL,
     settings,
 )
+from .database import update_document_index_status
 from .document_processor import list_note_files, load_and_chunk_file, read_note_full_text
 from .models import (
     ChatMessage,
@@ -77,6 +78,44 @@ class LocalNgramEmbeddings(Embeddings):
         return self._embed_text(text)
 
 
+def resolve_user_ai_config(user: Optional[Dict[str, Any]] = None) -> Dict[str, str]:
+    """Resolve effective provider and keys for a specific user (with server .env fallback)."""
+    provider = settings.provider
+    gemini_key = settings.gemini_api_key
+    openai_key = settings.openai_api_key
+
+    if user:
+        pref = (user.get("preferred_provider") or "").strip().lower()
+        if pref in {"gemini", "openai", "local"}:
+            provider = pref  # type: ignore[assignment]
+        if (user.get("gemini_api_key") or "").strip():
+            gemini_key = str(user["gemini_api_key"]).strip()
+        if (user.get("openai_api_key") or "").strip():
+            openai_key = str(user["openai_api_key"]).strip()
+
+    if provider == "local":
+        embed_model = "local-ngram-512"
+        chat_model = "offline-extractive"
+        active_key = "local-offline"
+    elif provider == "openai":
+        embed_model = settings.openai_embedding_model
+        chat_model = settings.openai_chat_model
+        active_key = openai_key
+    else:
+        embed_model = settings.gemini_embedding_model
+        chat_model = settings.gemini_chat_model
+        active_key = gemini_key
+
+    return {
+        "provider": provider,
+        "gemini_api_key": gemini_key,
+        "openai_api_key": openai_key,
+        "embed_model": embed_model,
+        "chat_model": chat_model,
+        "active_key": active_key,
+    }
+
+
 def _sanitize_collection_name(raw: str) -> str:
     cleaned = re.sub(r"[^a-zA-Z0-9_-]", "_", raw).strip("_-")
     if len(cleaned) < 3:
@@ -84,8 +123,9 @@ def _sanitize_collection_name(raw: str) -> str:
     return cleaned[:60].strip("_-") or "pkm_notes_default"
 
 
-def get_active_collection_name() -> str:
-    raw = f"pkm_{settings.provider}_{settings.active_embedding_model}"
+def get_user_collection_name(user_id: int, user: Optional[Dict[str, Any]] = None) -> str:
+    cfg = resolve_user_ai_config(user)
+    raw = f"pkm_u{user_id}_{cfg['provider']}_{cfg['embed_model']}"
     return _sanitize_collection_name(raw)
 
 
@@ -93,79 +133,81 @@ def _get_chroma_client() -> chromadb.PersistentClient:
     return chromadb.PersistentClient(path=str(settings.chroma_dir))
 
 
-def _ensure_api_key() -> None:
-    if not settings.is_configured:
-        provider_label = "Google Gemini" if settings.provider == "gemini" else "OpenAI"
+def _ensure_api_key(user: Optional[Dict[str, Any]] = None) -> Dict[str, str]:
+    cfg = resolve_user_ai_config(user)
+    if cfg["provider"] != "local" and not cfg["active_key"]:
+        provider_label = "Google Gemini" if cfg["provider"] == "gemini" else "OpenAI"
         raise ApiKeyMissingError(
-            f"{provider_label} API anahtarı tanımlı değil. Ayarlar'dan API anahtarı girebilir veya 'Çevrimdışı (Anahtarsız)' moda geçebilirsiniz."
+            f"{provider_label} API anahtarı tanımlı değil. Ayarlar'dan API anahtarı girebilir veya 'Anahtarsız' moda geçebilirsiniz."
         )
+    return cfg
 
 
-def _get_embeddings():
-    _ensure_api_key()
-    if settings.provider == "local":
+def _get_embeddings(user: Optional[Dict[str, Any]] = None):
+    cfg = _ensure_api_key(user)
+    if cfg["provider"] == "local":
         return LocalNgramEmbeddings()
-    if settings.provider == "gemini":
-        model_name = settings.gemini_embedding_model
+    if cfg["provider"] == "gemini":
+        model_name = cfg["embed_model"]
         if not model_name.startswith("models/"):
             model_name = f"models/{model_name}"
         return GoogleGenerativeAIEmbeddings(
             model=model_name,
-            google_api_key=settings.gemini_api_key,
+            google_api_key=cfg["gemini_api_key"],
         )
     return OpenAIEmbeddings(
-        model=settings.openai_embedding_model,
-        api_key=settings.openai_api_key,
+        model=cfg["embed_model"],
+        api_key=cfg["openai_api_key"],
     )
 
 
-def _get_llm(temperature: float = 0.3):
-    _ensure_api_key()
-    if settings.provider == "gemini":
+def _get_llm(user: Optional[Dict[str, Any]] = None, temperature: float = 0.3):
+    cfg = _ensure_api_key(user)
+    if cfg["provider"] == "gemini":
         return ChatGoogleGenerativeAI(
-            model=settings.gemini_chat_model,
-            google_api_key=settings.gemini_api_key,
+            model=cfg["chat_model"],
+            google_api_key=cfg["gemini_api_key"],
             temperature=temperature,
         )
     return ChatOpenAI(
-        model=settings.openai_chat_model,
-        api_key=settings.openai_api_key,
+        model=cfg["chat_model"],
+        api_key=cfg["openai_api_key"],
         temperature=temperature,
     )
 
 
-def _get_vectorstore() -> Chroma:
+def _get_vectorstore(user_id: int, user: Optional[Dict[str, Any]] = None) -> Chroma:
     client = _get_chroma_client()
     return Chroma(
         client=client,
-        collection_name=get_active_collection_name(),
-        embedding_function=_get_embeddings(),
+        collection_name=get_user_collection_name(user_id, user),
+        embedding_function=_get_embeddings(user),
     )
 
 
-def _invoke_llm_with_fallback(messages, temperature: float = 0.3):
-    """Invoke LLM and auto-upgrade retired Gemini models on 404 NOT_FOUND."""
+def _invoke_llm_with_fallback(messages, user: Optional[Dict[str, Any]] = None, temperature: float = 0.3):
+    cfg = _ensure_api_key(user)
     try:
-        llm = _get_llm(temperature=temperature)
+        llm = _get_llm(user, temperature=temperature)
         return llm.invoke(messages)
     except Exception as exc:
         err_str = str(exc)
         if (
-            settings.provider == "gemini"
+            cfg["provider"] == "gemini"
             and ("NOT_FOUND" in err_str or "404" in err_str)
             and settings.gemini_chat_model != DEFAULT_GEMINI_CHAT_MODEL
         ):
             settings.gemini_chat_model = DEFAULT_GEMINI_CHAT_MODEL
-            llm = _get_llm(temperature=temperature)
+            llm = _get_llm(user, temperature=temperature)
             return llm.invoke(messages)
         raise
 
 
-def get_indexed_file_counts() -> Dict[str, int]:
-    """Read chunk counts per source filename from ChromaDB without calling embedding APIs."""
+def get_indexed_file_counts(user_id: int, user: Optional[Dict[str, Any]] = None) -> Dict[str, int]:
+    """Read chunk counts per source filename for a specific user without calling embedding APIs."""
     try:
         client = _get_chroma_client()
-        col_name = get_active_collection_name()
+        col_name = get_user_collection_name(user_id, user)
         existing_names = [c.name for c in client.list_collections()]
         if col_name not in existing_names:
             return {}
@@ -180,22 +222,36 @@ def get_indexed_file_counts() -> Dict[str, int]:
         return {}
 
 
-def delete_file_from_index(filename: str) -> None:
-    """Remove all chunks for a given filename from ChromaDB collections."""
+def delete_file_from_index(filename: str, user_id: int) -> None:
+    """Remove all chunks for a user's filename from that user's ChromaDB collections."""
     client = _get_chroma_client()
+    prefix = f"pkm_u{user_id}_"
     for col in client.list_collections():
-        try:
-            collection = client.get_collection(name=col.name)
-            collection.delete(where={"source": filename})
-        except Exception:
-            pass
+        if col.name.startswith(prefix):
+            try:
+                collection = client.get_collection(name=col.name)
+                collection.delete(where={"source": filename})
+            except Exception:
+                pass
 
 
-def index_single_file(filename: str) -> IndexResponse:
-    _ensure_api_key()
-    delete_file_from_index(filename)
-    chunks = load_and_chunk_file(filename)
+def delete_user_collections(user_id: int) -> None:
+    client = _get_chroma_client()
+    prefix = f"pkm_u{user_id}_"
+    for col in client.list_collections():
+        if col.name.startswith(prefix):
+            try:
+                client.delete_collection(name=col.name)
+            except Exception:
+                pass
+
+
+def index_single_file(filename: str, user_id: int, user: Optional[Dict[str, Any]] = None) -> IndexResponse:
+    cfg = _ensure_api_key(user)
+    delete_file_from_index(filename, user_id)
+    chunks = load_and_chunk_file(filename, user_id)
     if not chunks:
+        update_document_index_status(user_id, filename, 0)
         return IndexResponse(
             status="warning",
             indexed_files=0,
@@ -205,21 +261,22 @@ def index_single_file(filename: str) -> IndexResponse:
         )
 
     try:
-        vs = _get_vectorstore()
+        vs = _get_vectorstore(user_id, user)
         vs.add_documents(chunks)
     except Exception as exc:
         err_str = str(exc)
         if (
-            settings.provider == "gemini"
+            cfg["provider"] == "gemini"
             and ("NOT_FOUND" in err_str or "404" in err_str)
             and settings.gemini_embedding_model != DEFAULT_GEMINI_EMBEDDING_MODEL
         ):
             settings.gemini_embedding_model = DEFAULT_GEMINI_EMBEDDING_MODEL
-            vs = _get_vectorstore()
+            vs = _get_vectorstore(user_id, user)
             vs.add_documents(chunks)
         else:
             raise
 
+    update_document_index_status(user_id, filename, len(chunks))
     return IndexResponse(
         status="ok",
         indexed_files=1,
@@ -228,23 +285,27 @@ def index_single_file(filename: str) -> IndexResponse:
     )
 
 
-def reindex_all_notes(clear_existing: bool = True) -> IndexResponse:
-    _ensure_api_key()
+def reindex_all_notes(
+    user_id: int,
+    user: Optional[Dict[str, Any]] = None,
+    clear_existing: bool = True,
+) -> IndexResponse:
+    _ensure_api_key(user)
     client = _get_chroma_client()
-    col_name = get_active_collection_name()
+    col_name = get_user_collection_name(user_id, user)
 
     if clear_existing:
         existing_names = [c.name for c in client.list_collections()]
         if col_name in existing_names:
             client.delete_collection(name=col_name)
 
-    files = list_note_files()
+    files = list_note_files(user_id)
     if not files:
         return IndexResponse(
             status="ok",
             indexed_files=0,
             total_chunks=0,
-            message="notes/ klasöründe indekslenecek dosya bulunamadı.",
+            message="Klasörünüzde indekslenecek dosya bulunamadı.",
         )
 
     all_chunks = []
@@ -254,17 +315,20 @@ def reindex_all_notes(clear_existing: bool = True) -> IndexResponse:
     for f in files:
         fname = f["filename"]
         try:
-            chunks = load_and_chunk_file(fname)
+            chunks = load_and_chunk_file(fname, user_id)
             if chunks:
                 all_chunks.extend(chunks)
                 indexed_files += 1
+                update_document_index_status(user_id, fname, len(chunks))
             else:
                 skipped.append(fname)
+                update_document_index_status(user_id, fname, 0)
         except Exception:
             skipped.append(fname)
+            update_document_index_status(user_id, fname, 0)
 
     if all_chunks:
-        vs = _get_vectorstore()
+        vs = _get_vectorstore(user_id, user)
         batch_size = 50
         for i in range(0, len(all_chunks), batch_size):
             vs.add_documents(all_chunks[i : i + batch_size])
@@ -278,15 +342,19 @@ def reindex_all_notes(clear_existing: bool = True) -> IndexResponse:
     )
 
 
-def _ensure_indexed_if_needed(target_filename: Optional[str] = None) -> None:
-    counts = get_indexed_file_counts()
+def _ensure_indexed_if_needed(
+    user_id: int,
+    user: Optional[Dict[str, Any]] = None,
+    target_filename: Optional[str] = None,
+) -> None:
+    counts = get_indexed_file_counts(user_id, user)
     if target_filename:
         if counts.get(target_filename, 0) == 0:
-            index_single_file(target_filename)
+            index_single_file(target_filename, user_id, user)
     else:
-        files = list_note_files()
+        files = list_note_files(user_id)
         if files and not counts:
-            reindex_all_notes(clear_existing=False)
+            reindex_all_notes(user_id, user, clear_existing=False)
 
 
 def _extract_response_text(msg) -> str:
@@ -327,31 +395,116 @@ def _extract_json_block(raw_text: str):
         raise
 
 
-# ---------------- Offline / Local Extractive Helpers (No API Key Required) ----------------
+# ---------------- Full-Document Segmentation & Offline Extractive Helpers ----------------
+
+def _split_into_segments(corpus: str, max_chars: int = 7500, max_segments: int = 6) -> List[str]:
+    """Split large documents into ordered segments covering 100% of pages/sections."""
+    blocks = re.split(r"(?=(?:=== KAYNAK:|--- Sayfa \d+|#{1,3}\s+|BÖLÜM\s+\d+))", corpus)
+    blocks = [b.strip() for b in blocks if b.strip()]
+    if not blocks:
+        return [corpus]
+
+    segments: List[str] = []
+    buf: List[str] = []
+    buf_len = 0
+
+    for blk in blocks:
+        if buf and buf_len + len(blk) > max_chars:
+            segments.append("\n\n".join(buf))
+            buf = [blk]
+            buf_len = len(blk)
+        else:
+            buf.append(blk)
+            buf_len += len(blk) + 2
+
+    if buf:
+        segments.append("\n\n".join(buf))
+
+    # If very many segments, merge adjacent ones evenly so total stays <= max_segments
+    while len(segments) > max_segments:
+        merged: List[str] = []
+        for i in range(0, len(segments), 2):
+            if i + 1 < len(segments):
+                merged.append(segments[i] + "\n\n" + segments[i + 1])
+            else:
+                merged.append(segments[i])
+        segments = merged
+
+    return segments
+
+
+def _sample_stratified_corpus(corpus: str, target_chars: int = 24000) -> str:
+    """When generating flashcards/quiz from huge docs, sample evenly across ALL pages from start to end."""
+    if len(corpus) <= target_chars:
+        return corpus
+
+    blocks = re.split(r"(?=(?:=== KAYNAK:|--- Sayfa \d+|#{1,3}\s+|BÖLÜM\s+\d+))", corpus)
+    blocks = [b.strip() for b in blocks if b.strip()]
+    if len(blocks) <= 3:
+        return corpus[:target_chars]
+
+    # Always keep blocks evenly spaced from index 0 to len(blocks)-1
+    avg_len = max(1, sum(len(b) for b in blocks) // len(blocks))
+    keep_count = max(6, min(len(blocks), target_chars // max(250, avg_len)))
+    step = len(blocks) / keep_count
+    selected = []
+    for i in range(keep_count):
+        idx = min(len(blocks) - 1, int(i * step))
+        selected.append(blocks[idx])
+
+    joined = "\n\n".join(selected)
+    return joined[:target_chars]
+
 
 def _extract_concept_pairs(corpus: str, fallback_source: str) -> List[Dict[str, str]]:
-    """Parse structured concept-definition pairs from markdown/text notes for offline study tools."""
+    """Parse structured concept-definition pairs from Markdown, TXT, AND lecture slide PDFs."""
     pairs: List[Dict[str, str]] = []
     current_source = fallback_source
     current_topic = "Genel"
+    pending_slide_bullets: List[str] = []
+
+    def _flush_slide_topic():
+        nonlocal pending_slide_bullets
+        if current_topic != "Genel" and pending_slide_bullets:
+            joined = " ".join(pending_slide_bullets[:3]).strip()
+            if len(joined) >= 20:
+                pairs.append(
+                    {
+                        "term": current_topic,
+                        "definition": joined[:320],
+                        "topic": current_topic,
+                        "source": current_source,
+                    }
+                )
+        pending_slide_bullets = []
 
     for raw_line in corpus.splitlines():
         line = raw_line.strip()
         if not line:
             continue
+
         src_match = re.match(r"^===\s*KAYNAK:\s*(.+?)\s*===$", line)
         if src_match:
+            _flush_slide_topic()
             current_source = src_match.group(1).strip()
+            continue
+
+        page_match = re.match(r"^---\s*Sayfa\s+\d+(?:\s*•\s*(.+?))?\s*---$", line)
+        if page_match:
+            _flush_slide_topic()
+            if page_match.group(1):
+                current_topic = page_match.group(1).strip()[:70]
             continue
 
         heading_match = re.match(r"^(?:#{1,4}\s+|BÖLÜM\s+\d+[:\s-]*)(.+)$", line, re.IGNORECASE)
         if heading_match:
-            current_topic = heading_match.group(1).strip().strip(":")[:60]
+            _flush_slide_topic()
+            current_topic = heading_match.group(1).strip().strip(":")[:70]
             continue
 
-        # Pattern 1: - **Kavram (Opsiyonel):** Açıklama
-        bold_bullet = re.match(r"^[-*•]\s*\*\*(.+?)\*\*[:\s-]+(.+)$", line)
-        if bold_bullet and len(bold_bullet.group(2).strip()) >= 15:
+        # Pattern 1: - **Kavram:** Açıklama
+        bold_bullet = re.match(r"^[-*•]\s*\*\*(.+?)\*\*[:\s–-]+(.+)$", line)
+        if bold_bullet and len(bold_bullet.group(2).strip()) >= 12:
             pairs.append(
                 {
                     "term": bold_bullet.group(1).strip().rstrip(":"),
@@ -362,22 +515,31 @@ def _extract_concept_pairs(corpus: str, fallback_source: str) -> List[Dict[str, 
             )
             continue
 
-        # Pattern 2: - Terim: Açıklama  or  1. Terim: Açıklama
-        colon_bullet = re.match(r"^(?:[-*•]|\d+\.)\s*([^:]{3,65}):\s+(.{15,})$", line)
-        if colon_bullet:
-            term = re.sub(r"\*+", "", colon_bullet.group(1)).strip()
+        # Pattern 2: - Terim – Açıklama  or  - Terim: Açıklama  (common in PDF slides & notes!)
+        delim_bullet = re.match(r"^(?:[-*•]|\d+\.)\s*([^:–—]{3,75}?)\s*(?::|–|—|\s-\s)\s+(.{12,})$", line)
+        if delim_bullet:
+            term = re.sub(r"\*+", "", delim_bullet.group(1)).strip()
             pairs.append(
                 {
                     "term": term,
-                    "definition": colon_bullet.group(2).strip(),
+                    "definition": delim_bullet.group(2).strip(),
                     "topic": current_topic,
                     "source": current_source,
                 }
             )
             continue
 
-        # Pattern 3: Sentence with "X, ...dır/dir/tur/tür"
-        def_sentence = re.match(r"^([A-ZÇĞİÖŞÜ][A-Za-zÇĞİÖŞÜçğıöşü0-9\s()/-]{2,55}),\s+(.{20,}(?:dır|dir|dur|dür|tır|tir|tur|tür)\.?)$", line)
+        # Pattern 3: Plain slide bullet -> collect under slide title
+        plain_bullet = re.match(r"^[-*•]\s+(.{15,})$", line)
+        if plain_bullet:
+            pending_slide_bullets.append(plain_bullet.group(1).strip())
+            continue
+
+        # Pattern 4: Sentence with Turkish copula definition
+        def_sentence = re.match(
+            r"^([A-ZÇĞİÖŞÜ][A-Za-zÇĞİÖŞÜçğıöşü0-9\s()/-]{2,55}),\s+(.{20,}(?:dır|dir|dur|dür|tır|tir|tur|tür)\.?)$",
+            line,
+        )
         if def_sentence:
             pairs.append(
                 {
@@ -388,7 +550,8 @@ def _extract_concept_pairs(corpus: str, fallback_source: str) -> List[Dict[str, 
                 }
             )
 
-    # Deduplicate by lowercase term
+    _flush_slide_topic()
+
     seen = set()
     unique: List[Dict[str, str]] = []
     for p in pairs:
@@ -399,23 +562,30 @@ def _extract_concept_pairs(corpus: str, fallback_source: str) -> List[Dict[str, 
     return unique
 
 
+def _even_sample(items: List[Dict[str, str]], count: int) -> List[Dict[str, str]]:
+    if len(items) <= count:
+        return items
+    step = len(items) / count
+    return [items[min(len(items) - 1, int(i * step))] for i in range(count)]
+
+
 def _local_rag_answer(question: str, results, citations: List[Citation]) -> ChatResponse:
     query_tokens = set(re.findall(r"[a-zçğıöşü0-9]{3,}", question.lower()))
     bullets: List[str] = []
-    for doc, _ in results[:3]:
+    for doc, _ in results[:4]:
         source = str(doc.metadata.get("source", "Not"))
         section = str(doc.metadata.get("section", "Genel"))
         sentences = re.split(r"(?<=[.!?])\s+|\n+", doc.page_content.strip())
         scored: List[Tuple[int, str]] = []
         for s in sentences:
             s_clean = s.strip()
-            if len(s_clean) < 15:
+            if len(s_clean) < 12:
                 continue
             s_tokens = set(re.findall(r"[a-zçğıöşü0-9]{3,}", s_clean.lower()))
             overlap = len(query_tokens & s_tokens)
             scored.append((overlap, s_clean))
         scored.sort(key=lambda x: x[0], reverse=True)
-        top_lines = [s for _, s in scored[:2]] or [doc.page_content.strip()[:280]]
+        top_lines = [s for _, s in scored[:3]] or [doc.page_content.strip()[:300]]
         bullets.append(f"- **[{source} • {section}]**\n  " + " ".join(top_lines))
 
     answer = (
@@ -428,31 +598,40 @@ def _local_rag_answer(question: str, results, citations: List[Citation]) -> Chat
 
 def _local_summary(scope: str, corpus: str, sources: List[str]) -> SummaryResponse:
     pairs = _extract_concept_pairs(corpus, scope)
-    headings = []
+    section_titles: List[str] = []
     for line in corpus.splitlines():
         s = line.strip()
-        if re.match(r"^(?:#{1,3}\s+|BÖLÜM\s+\d+)", s, re.IGNORECASE):
-            headings.append(re.sub(r"^#{1,3}\s+", "", s))
+        pm = re.match(r"^---\s*(Sayfa\s+\d+(?:\s*•\s*.+?)?)\s*---$", s)
+        if pm:
+            section_titles.append(pm.group(1))
+        elif re.match(r"^(?:#{1,3}\s+|BÖLÜM\s+\d+)", s, re.IGNORECASE):
+            section_titles.append(re.sub(r"^#{1,3}\s+", "", s))
 
     lines = [
-        f"## {scope} — Çevrimdışı Yapılandırılmış Özet",
-        "> *Bu özet API anahtarı kullanılmadan yerel metin analiziyle üretilmiştir.*",
+        f"## {scope} — Kapsamlı Çevrimdışı Özet",
+        "> *Bu özet API anahtarı kullanılmadan tüm sayfalar taranarak yerel analizle üretilmiştir.*",
         "",
     ]
-    if headings:
-        lines.append("### Ana Bölümler")
-        for h in headings[:10]:
+
+    if section_titles:
+        sampled_titles = section_titles if len(section_titles) <= 20 else [
+            section_titles[min(len(section_titles) - 1, int(i * (len(section_titles) / 20)))]
+            for i in range(20)
+        ]
+        lines.append(f"### Kapsanan Bölümler / Sayfalar (Toplam {len(section_titles)})")
+        for h in sampled_titles:
             lines.append(f"- {h}")
         lines.append("")
 
     if pairs:
-        lines.append("### Öne Çıkan Kavramlar ve Kurallar")
-        for p in pairs[:15]:
+        lines.append(f"### Tüm Belgeden Anahtar Kavramlar ve Noktalar ({len(pairs)} kavram bulundu)")
+        for p in pairs[:30]:
             lines.append(f"- **{p['term']}:** {p['definition']} *({p['source']})*")
     else:
         lines.append("### Özet Kesitleri")
-        for para in [p.strip() for p in corpus.split("\n\n") if len(p.strip()) > 40][:6]:
-            lines.append(f"- {para[:260]}{'...' if len(para) > 260 else ''}")
+        paras = [p.strip() for p in corpus.split("\n\n") if len(p.strip()) > 35]
+        for para in paras[:12]:
+            lines.append(f"- {para[:280]}{'...' if len(para) > 280 else ''}")
 
     return SummaryResponse(scope=scope, summary="\n".join(lines), sources=sources)
 
@@ -462,14 +641,15 @@ def _local_flashcards(scope: str, corpus: str, count: int) -> FlashcardResponse:
     if not pairs:
         raise ValueError("Çevrimdışı modda flashcard üretmek için notlarda tanımlı kavram veya madde bulunamadı.")
 
+    chosen = _even_sample(pairs, count)
     cards = [
         FlashcardItem(
-            front=f"{p['term']} nedir / ne anlama gelir?",
+            front=f"{p['term']} nedir / neyi ifade eder?",
             back=p["definition"],
             topic=p["topic"],
             source=p["source"],
         )
-        for p in pairs[:count]
+        for p in chosen
     ]
     return FlashcardResponse(scope=scope, cards=cards)
 
@@ -479,47 +659,53 @@ def _local_quiz(scope: str, corpus: str, count: int) -> QuizResponse:
     if len(pairs) < 4:
         raise ValueError("Çevrimdışı modda 4 şıklı quiz üretmek için notlarda en az 4 kavram bulunmalıdır.")
 
-    selected = pairs[:count]
+    selected = _even_sample(pairs, count)
     questions: List[QuizQuestion] = []
-    for idx, target in enumerate(selected):
-        distractors = [p["definition"] for j, p in enumerate(pairs) if j != idx]
+    for target in selected:
+        distractors = [p["definition"] for p in pairs if p["term"] != target["term"]]
         random.shuffle(distractors)
         wrong_opts = distractors[:3]
+        if len(wrong_opts) < 3:
+            continue
         options = wrong_opts + [target["definition"]]
         random.shuffle(options)
         correct_idx = options.index(target["definition"])
 
         questions.append(
             QuizQuestion(
-                question=f"Notlara göre '{target['term']}' kavramı aşağıdakilerden hangisiyle en doğru şekilde tanımlanır?",
+                question=f"Notlara göre '{target['term']}' kavramı aşağıdakilerden hangisiyle en doğru şekilde açıklanır?",
                 options=options,
                 correct_index=correct_idx,
                 explanation=f"{target['term']}: {target['definition']}",
                 source=target["source"],
             )
         )
+    if not questions:
+        raise ValueError("Çevrimdışı modda quiz soruları oluşturulamadı.")
     return QuizResponse(scope=scope, questions=questions)
 
 
-# ---------------- Public RAG & Study APIs ----------------
+# ---------------- Public RAG & Study APIs (User-Isolated) ----------------
 
 def answer_question(
     question: str,
+    user_id: int,
+    user: Optional[Dict[str, Any]] = None,
     filename: Optional[str] = None,
     history: Optional[List[ChatMessage]] = None,
 ) -> ChatResponse:
-    _ensure_api_key()
-    _ensure_indexed_if_needed(filename)
+    cfg = _ensure_api_key(user)
+    _ensure_indexed_if_needed(user_id, user, filename)
 
-    counts = get_indexed_file_counts()
+    counts = get_indexed_file_counts(user_id, user)
     if not counts:
         return ChatResponse(
-            answer="Henüz indekslenmiş bir ders notu bulunmuyor. Lütfen sol panelden not yükleyin veya örnek notları indeksleyin.",
+            answer="Henüz indekslenmiş bir ders notunuz bulunmuyor. Lütfen sol panelden not yükleyin veya indeksleyin.",
             citations=[],
         )
 
-    vs = _get_vectorstore()
-    search_kwargs = {"k": 5}
+    vs = _get_vectorstore(user_id, user)
+    search_kwargs: Dict[str, Any] = {"k": 6}
     if filename:
         search_kwargs["filter"] = {"source": filename}
 
@@ -527,7 +713,7 @@ def answer_question(
 
     if not results:
         return ChatResponse(
-            answer="Seçili notlarda bu soruyla eşleşen bir bilgi parçası bulunamadı.",
+            answer="Seçili notlarınızda bu soruyla eşleşen bir bilgi parçası bulunamadı.",
             citations=[],
         )
 
@@ -554,7 +740,7 @@ def answer_question(
                 )
             )
 
-    if settings.provider == "local":
+    if cfg["provider"] == "local":
         return _local_rag_answer(question, results, citations)
 
     context_str = "\n\n---\n\n".join(context_blocks)
@@ -564,9 +750,9 @@ def answer_question(
         "Görevin, kullanıcının sorusunu YALNIZCA aşağıda verilen ders notu parçalarına dayanarak yanıtlamaktır.\n\n"
         "Kurallar:\n"
         "1. Bağlamda yer almayan bilgileri uydurma veya dışarıdan genel bilgi ekleme. "
-        "Eğer notlarda yeterli bilgi yoksa bunu açıkça belirt ('Yüklenen notlarda bu konuya dair yeterli bilgi bulunamadı.').\n"
-        "2. Yanıtını açık, anlaşılır ve iyi biçimlendirilmiş Markdown (başlıklar, madde işaretleri, kalın kavramlar) ile yaz.\n"
-        "3. Kullandığın bilgilerin sonunda parantez içinde kaynak adını ve bölümünü belirt (ör. `[yapay_zeka_temelleri.md • 4. Büyük Dil Modelleri]`).\n"
+        "Eğer notlarda yeterli bilgi yoksa bunu açıkça belirt.\n"
+        "2. Yanıtını açık, anlaşılır ve iyi biçimlendirilmiş Markdown ile yaz.\n"
+        "3. Kullandığın bilgilerin sonunda parantez içinde kaynak adını ve bölümünü belirt (ör. `[dosya.pdf • Sayfa 6]`).\n"
         "4. Kullanıcının sorduğu dilde (varsayılan Türkçe) yanıt ver."
     )
 
@@ -578,36 +764,34 @@ def answer_question(
             else:
                 messages.append(AIMessage(content=turn.content))
 
-    user_prompt = (
-        f"DERS NOTU BAĞLAMI:\n{context_str}\n\n"
-        f"KULLANICI SORUSU:\n{question}"
+    messages.append(
+        HumanMessage(
+            content=f"DERS NOTU BAĞLAMI:\n{context_str}\n\nKULLANICI SORUSU:\n{question}"
+        )
     )
-    messages.append(HumanMessage(content=user_prompt))
 
-    response = _invoke_llm_with_fallback(messages, temperature=0.2)
+    response = _invoke_llm_with_fallback(messages, user=user, temperature=0.2)
     answer_text = _extract_response_text(response).strip()
-
     return ChatResponse(answer=answer_text, citations=citations)
 
 
-def _gather_scope_text(filename: Optional[str]) -> tuple[str, str, List[str]]:
-    """Collect text and source names for summary/flashcard/quiz generation."""
+def _gather_scope_text(user_id: int, filename: Optional[str]) -> tuple[str, str, List[str]]:
     if filename:
-        text = read_note_full_text(filename)
+        text = read_note_full_text(filename, user_id)
         if not text.strip():
             raise ValueError(f"'{filename}' dosyası boş.")
         return filename, f"=== KAYNAK: {filename} ===\n{text}", [filename]
 
-    files = list_note_files()
+    files = list_note_files(user_id)
     if not files:
-        raise ValueError("notes/ klasöründe hiç not bulunamadı.")
+        raise ValueError("Klasörünüzde hiç not bulunamadı.")
 
     parts: List[str] = []
     sources: List[str] = []
     for f in files:
         fname = f["filename"]
         try:
-            content = read_note_full_text(fname).strip()
+            content = read_note_full_text(fname, user_id).strip()
             if content:
                 sources.append(fname)
                 parts.append(f"=== KAYNAK: {fname} ===\n{content}")
@@ -617,142 +801,209 @@ def _gather_scope_text(filename: Optional[str]) -> tuple[str, str, List[str]]:
     if not parts:
         raise ValueError("Notlardan okunabilir metin elde edilemedi.")
 
-    combined = "\n\n".join(parts)
-    if len(combined) > 55000:
-        combined = combined[:55000] + "\n\n[... kalan metin bağlam sınırı nedeniyle kısaltıldı ...]"
-    return "Tüm Notlar", combined, sources
+    return "Tüm Notlar", "\n\n".join(parts), sources
 
 
-def generate_summary(filename: Optional[str] = None) -> SummaryResponse:
-    _ensure_api_key()
-    scope, corpus, sources = _gather_scope_text(filename)
+def generate_summary(
+    user_id: int,
+    user: Optional[Dict[str, Any]] = None,
+    filename: Optional[str] = None,
+) -> SummaryResponse:
+    cfg = _ensure_api_key(user)
+    scope, corpus, sources = _gather_scope_text(user_id, filename)
 
-    if settings.provider == "local":
+    if cfg["provider"] == "local":
         return _local_summary(scope, corpus, sources)
 
-    system_prompt = (
-        "Sen uzman bir akademik ders notu editörüsün. Verilen notlardan net, akılda kalıcı, "
-        "yapılandırılmış bir çalışma özeti çıkar.\n"
-        "Çıktı formatı (Markdown):\n"
-        "1. **Genel Bakış**: 2-3 cümlelik ana çerçeve.\n"
-        "2. **Anahtar Kavramlar**: En önemli terimler ve kısa tanımları (**kalın** vurgulu maddeler).\n"
-        "3. **Bölüm Özetleri / Kritik Noktalar**: Hiyerarşik madde işaretleriyle önemli kurallar, karşılaştırmalar ve formüller/koşullar.\n"
-        "4. **Sınav / Tekrar İpuçları**: Dikkat edilmesi gereken 2-3 önemli nokta.\n"
-        "Yalnızca verilen notlardaki bilgilere sadık kal ve Türkçe yaz."
-    )
+    segments = _split_into_segments(corpus, max_chars=7500, max_segments=6)
 
-    msg = _invoke_llm_with_fallback(
+    if len(segments) == 1:
+        system_prompt = (
+            "Sen uzman bir akademik ders notu editörüsün. Verilen notların TAMAMINI (başından sonuna kadar hiçbir bölümü atlamadan) "
+            "kapsayan yapılandırılmış bir çalışma özeti çıkar.\n"
+            "Çıktı formatı (Markdown):\n"
+            "1. **Genel Bakış**: 2-3 cümlelik ana çerçeve.\n"
+            "2. **Anahtar Kavramlar**: En önemli terimler ve kısa tanımları (**kalın** vurgulu maddeler).\n"
+            "3. **Bölüm Bölüm Detaylı Özet**: Tüm başlık/sayfaları kapsayan hiyerarşik maddeler.\n"
+            "4. **Sınav / Tekrar İpuçları**: Kritik noktalar.\n"
+            "Yalnızca verilen notlardaki bilgilere sadık kal ve Türkçe yaz."
+        )
+        msg = _invoke_llm_with_fallback(
+            [
+                SystemMessage(content=system_prompt),
+                HumanMessage(content=f"Lütfen aşağıdaki notların tamamını özetle:\n\n{segments[0]}"),
+            ],
+            user=user,
+            temperature=0.3,
+        )
+        return SummaryResponse(scope=scope, summary=_extract_response_text(msg).strip(), sources=sources)
+
+    # Map-Reduce full-document summarization so 40-50+ page PDFs never miss later pages
+    part_summaries: List[str] = []
+    map_prompt = (
+        "Verilen ders notu bölümünün hiçbir alt konusunu atlamadan tüm önemli kavramlarını, "
+        "tanımlarını, karşılaştırmalarını ve kurallarını kısa ve net Türkçe maddeler halinde özetle. "
+        "Sayfa veya bölüm numaralarını koru."
+    )
+    for idx, seg in enumerate(segments, start=1):
+        res = _invoke_llm_with_fallback(
+            [
+                SystemMessage(content=map_prompt),
+                HumanMessage(content=f"Bölüm {idx}/{len(segments)}:\n\n{seg}"),
+            ],
+            user=user,
+            temperature=0.25,
+        )
+        part_summaries.append(f"### Parça {idx}/{len(segments)}\n{_extract_response_text(res).strip()}")
+
+    combined_parts = "\n\n".join(part_summaries)
+    reduce_prompt = (
+        "Aşağıda bir ders dokümanının baştan sona tüm bölümlerinin çıkarılmış özetleri verilmiştir. "
+        "Bunları tekrar etmeden, hiçbir konuyu veya son bölümleri atlamadan tek bir tutarlı, kapsamlı Türkçe çalışma özetinde birleştir:\n"
+        "1. **Genel Bakış**\n"
+        "2. **Anahtar Kavramlar Sözlüğü**\n"
+        "3. **Tüm Bölümlerin Kapsamlı Özeti**\n"
+        "4. **Sınav & Tekrar İpuçları**"
+    )
+    final_msg = _invoke_llm_with_fallback(
         [
-            SystemMessage(content=system_prompt),
-            HumanMessage(content=f"Lütfen aşağıdaki notları özetle:\n\n{corpus}"),
+            SystemMessage(content=reduce_prompt),
+            HumanMessage(content=combined_parts),
         ],
+        user=user,
         temperature=0.3,
     )
-    summary_text = _extract_response_text(msg).strip()
-    return SummaryResponse(scope=scope, summary=summary_text, sources=sources)
+    return SummaryResponse(scope=scope, summary=_extract_response_text(final_msg).strip(), sources=sources)
 
 
-def generate_flashcards(filename: Optional[str] = None, count: int = 8) -> FlashcardResponse:
-    _ensure_api_key()
-    scope, corpus, _ = _gather_scope_text(filename)
+def generate_flashcards(
+    user_id: int,
+    user: Optional[Dict[str, Any]] = None,
+    filename: Optional[str] = None,
+    count: int = 8,
+) -> FlashcardResponse:
+    cfg = _ensure_api_key(user)
+    scope, corpus, _ = _gather_scope_text(user_id, filename)
 
-    if settings.provider == "local":
+    if cfg["provider"] == "local":
         return _local_flashcards(scope, corpus, count)
+
+    stratified_corpus = _sample_stratified_corpus(corpus, target_chars=24000)
 
     system_prompt = (
         "Sen bir aktif öğrenme ve flashcard (çalışma kartı) tasarımcısısın. "
-        "Verilen ders notlarına dayanarak tam olarak istenen sayıda yüksek kaliteli çalışma kartı üret.\n"
-        "YALNIZCA geçerli bir JSON dizisi döndür (ekstra açıklama veya markdown dışında metin yazma). "
-        "Her eleman şu alanlara sahip olmalı:\n"
-        '- "front": Ön yüz (kısa, net bir kavram veya soru)\n'
-        '- "back": Arka yüz (özlü, öğretici cevap veya tanım, 1-3 cümle)\n'
-        '- "topic": Kısa konu etiketi (ör. "CPU Zamanlama")\n'
+        "Verilen notların başından sonuna kadar TÜM bölümlerine dengeli dağılan, tam istenen sayıda çalışma kartı üret.\n"
+        "YALNIZCA geçerli bir JSON dizisi döndür (markdown dışında metin yazma). Her eleman:\n"
+        '- "front": Ön yüz (net kavram veya soru)\n'
+        '- "back": Arka yüz (özlü, öğretici cevap, 1-3 cümle)\n'
+        '- "topic": Kısa konu veya sayfa etiketi\n'
         '- "source": Bilginin alındığı dosya adı\n'
         "Tüm metinleri Türkçe yaz ve sadece verilen notlardaki bilgileri kullan."
     )
 
-    msg = _invoke_llm_with_fallback(
-        [
-            SystemMessage(content=system_prompt),
-            HumanMessage(content=f"Aşağıdaki notlardan {count} adet flashcard JSON dizisi üret:\n\n{corpus}"),
-        ],
-        temperature=0.4,
-    )
-    parsed = _extract_json_block(_extract_response_text(msg))
-    raw_cards = parsed.get("cards", parsed) if isinstance(parsed, dict) else parsed
-
-    cards: List[FlashcardItem] = []
-    for item in raw_cards[:count]:
-        if isinstance(item, dict) and item.get("front") and item.get("back"):
-            cards.append(
-                FlashcardItem(
-                    front=str(item["front"]).strip(),
-                    back=str(item["back"]).strip(),
-                    topic=str(item.get("topic") or "Genel").strip(),
-                    source=str(item.get("source") or scope).strip(),
-                )
+    last_err = None
+    for attempt in range(2):
+        try:
+            msg = _invoke_llm_with_fallback(
+                [
+                    SystemMessage(content=system_prompt),
+                    HumanMessage(
+                        content=f"Aşağıdaki notların tüm bölümlerinden dengeli şekilde {count} adet flashcard JSON dizisi üret:\n\n{stratified_corpus}"
+                    ),
+                ],
+                user=user,
+                temperature=0.35 if attempt == 0 else 0.15,
             )
+            parsed = _extract_json_block(_extract_response_text(msg))
+            raw_cards = parsed.get("cards", parsed) if isinstance(parsed, dict) else parsed
 
-    if not cards:
-        raise ValueError("Model geçerli flashcard üretemedi. Lütfen tekrar deneyin.")
+            cards: List[FlashcardItem] = []
+            for item in raw_cards[:count]:
+                if isinstance(item, dict) and item.get("front") and item.get("back"):
+                    cards.append(
+                        FlashcardItem(
+                            front=str(item["front"]).strip(),
+                            back=str(item["back"]).strip(),
+                            topic=str(item.get("topic") or "Genel").strip(),
+                            source=str(item.get("source") or scope).strip(),
+                        )
+                    )
+            if cards:
+                return FlashcardResponse(scope=scope, cards=cards)
+        except Exception as exc:
+            last_err = exc
 
-    return FlashcardResponse(scope=scope, cards=cards)
+    raise ValueError(f"Model geçerli flashcard üretemedi: {last_err}")
 
 
-def generate_quiz(filename: Optional[str] = None, count: int = 5) -> QuizResponse:
-    _ensure_api_key()
-    scope, corpus, _ = _gather_scope_text(filename)
+def generate_quiz(
+    user_id: int,
+    user: Optional[Dict[str, Any]] = None,
+    filename: Optional[str] = None,
+    count: int = 5,
+) -> QuizResponse:
+    cfg = _ensure_api_key(user)
+    scope, corpus, _ = _gather_scope_text(user_id, filename)
 
-    if settings.provider == "local":
+    if cfg["provider"] == "local":
         return _local_quiz(scope, corpus, count)
 
+    stratified_corpus = _sample_stratified_corpus(corpus, target_chars=24000)
+
     system_prompt = (
-        "Sen bir ölçme-değerlendirme uzmanısın. Verilen ders notlarına dayanarak "
-        "öğrencinin bilgisini test eden çoktan seçmeli sorular hazırla.\n"
+        "Sen bir ölçme-değerlendirme uzmanısın. Verilen notların başından sonuna kadar TÜM bölümlerine dengeli dağılan "
+        "çoktan seçmeli sorular hazırla.\n"
         "YALNIZCA geçerli bir JSON dizisi döndür. Her eleman şu alanları içermeli:\n"
         '- "question": Soru metni\n'
-        '- "options": Tam 4 adet şık içeren metin dizisi (A/B/C/D harfi ekleme, sadece şık metni)\n'
+        '- "options": Tam 4 adet şık içeren metin dizisi (A/B/C/D harfi ekleme)\n'
         '- "correct_index": Doğru cevabın 0 ile 3 arasındaki tam sayı indeksi\n'
         '- "explanation": Doğru cevabın neden doğru olduğunu notlara dayanarak açıklayan 1-2 cümle\n'
         '- "source": İlgili dosya adı\n'
         "Tüm soruları Türkçe yaz ve yalnızca verilen notlardaki bilgilere dayan."
     )
 
-    msg = _invoke_llm_with_fallback(
-        [
-            SystemMessage(content=system_prompt),
-            HumanMessage(content=f"Aşağıdaki notlardan {count} adet çoktan seçmeli soru JSON dizisi üret:\n\n{corpus}"),
-        ],
-        temperature=0.4,
-    )
-    parsed = _extract_json_block(_extract_response_text(msg))
-    raw_questions = parsed.get("questions", parsed) if isinstance(parsed, dict) else parsed
-
-    questions: List[QuizQuestion] = []
-    for item in raw_questions[:count]:
-        if not isinstance(item, dict):
-            continue
-        opts = item.get("options") or []
-        if len(opts) != 4:
-            continue
+    last_err = None
+    for attempt in range(2):
         try:
-            correct_idx = int(item.get("correct_index", 0))
-            if not (0 <= correct_idx <= 3):
-                correct_idx = 0
-        except (TypeError, ValueError):
-            correct_idx = 0
-
-        questions.append(
-            QuizQuestion(
-                question=str(item.get("question", "")).strip(),
-                options=[str(o).strip() for o in opts],
-                correct_index=correct_idx,
-                explanation=str(item.get("explanation", "")).strip(),
-                source=str(item.get("source") or scope).strip(),
+            msg = _invoke_llm_with_fallback(
+                [
+                    SystemMessage(content=system_prompt),
+                    HumanMessage(
+                        content=f"Aşağıdaki notların tüm bölümlerinden dengeli şekilde {count} adet çoktan seçmeli soru JSON dizisi üret:\n\n{stratified_corpus}"
+                    ),
+                ],
+                user=user,
+                temperature=0.35 if attempt == 0 else 0.15,
             )
-        )
+            parsed = _extract_json_block(_extract_response_text(msg))
+            raw_questions = parsed.get("questions", parsed) if isinstance(parsed, dict) else parsed
 
-    if not questions:
-        raise ValueError("Model geçerli quiz soruları üretemedi. Lütfen tekrar deneyin.")
+            questions: List[QuizQuestion] = []
+            for item in raw_questions[:count]:
+                if not isinstance(item, dict):
+                    continue
+                opts = item.get("options") or []
+                if len(opts) != 4:
+                    continue
+                try:
+                    correct_idx = int(item.get("correct_index", 0))
+                    if not (0 <= correct_idx <= 3):
+                        correct_idx = 0
+                except (TypeError, ValueError):
+                    correct_idx = 0
 
-    return QuizResponse(scope=scope, questions=questions)
+                questions.append(
+                    QuizQuestion(
+                        question=str(item.get("question", "")).strip(),
+                        options=[str(o).strip() for o in opts],
+                        correct_index=correct_idx,
+                        explanation=str(item.get("explanation", "")).strip(),
+                        source=str(item.get("source") or scope).strip(),
+                    )
+                )
+            if questions:
+                return QuizResponse(scope=scope, questions=questions)
+        except Exception as exc:
+            last_err = exc
+
+    raise ValueError(f"Model geçerli quiz soruları üretemedi: {last_err}")

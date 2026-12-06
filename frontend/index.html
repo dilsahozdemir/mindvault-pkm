@@ -41,30 +41,34 @@
             Local RAG Studio
           </span>
         </div>
-        <p class="text-[11px] text-slate-400 truncate hidden sm:block">ChromaDB &amp; LangChain ile Yerel Bilgi Asistanı</p>
+        <p class="text-[11px] text-slate-400 truncate hidden sm:block">Kişiye Özel Çalışma Alanı &amp; ChromaDB RAG Asistanı</p>
       </div>
     </div>
 
-    <div class="flex items-center gap-2 sm:gap-3">
-      <!-- Active Scope Indicator -->
-      <div class="hidden lg:flex items-center gap-2 px-3 py-1.5 rounded-lg bg-slate-900/80 border border-slate-800 text-xs">
-        <span class="text-slate-400">Odak:</span>
-        <span id="headerScopeLabel" class="font-medium text-indigo-300">Tüm Notlar</span>
+    <div class="flex items-center gap-2 sm:gap-2.5">
+      <!-- Logged-in User Badge -->
+      <div id="userHeaderBadge" class="hidden items-center gap-2 px-2.5 py-1 rounded-lg bg-slate-900/90 border border-slate-700/80 text-xs">
+        <i data-lucide="user-check" class="w-3.5 h-3.5 text-indigo-400"></i>
+        <span id="userHeaderName" class="font-medium text-slate-200 max-w-[110px] truncate"></span>
+        <span id="userRoleBadge" class="hidden px-1.5 py-0.5 rounded text-[10px] font-semibold bg-amber-500/20 text-amber-300 border border-amber-500/30">Yönetici</span>
+        <button onclick="logoutUser()" title="Çıkış Yap" class="ml-1 text-slate-400 hover:text-rose-400 transition cursor-pointer">
+          <i data-lucide="log-out" class="w-3.5 h-3.5"></i>
+        </button>
       </div>
 
       <!-- Re-index All Button -->
       <button id="reindexAllBtn" onclick="reindexAllNotes()"
         class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700/80 text-xs font-medium transition cursor-pointer"
-        title="notes/ klasöründeki tüm dosyaları yeniden indeksle">
+        title="Tüm dosyalarınızı yeniden indeksle">
         <i data-lucide="refresh-cw" class="w-3.5 h-3.5 text-indigo-400"></i>
-        <span class="hidden sm:inline">Yeniden İndeksle</span>
+        <span class="hidden md:inline">Yeniden İndeksle</span>
       </button>
 
       <!-- API Key & Provider Status Button -->
       <button id="openSettingsBtn" onclick="openSettingsModal()"
         class="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border text-xs font-medium transition cursor-pointer bg-slate-800/80 hover:bg-slate-800 border-slate-700">
         <span id="apiStatusDot" class="w-2 h-2 rounded-full bg-amber-400"></span>
-        <span id="apiStatusText" class="truncate max-w-[140px] sm:max-w-none">API Ayarları</span>
+        <span id="apiStatusText" class="truncate max-w-[130px] sm:max-w-none">API Ayarları</span>
         <i data-lucide="sliders-horizontal" class="w-3.5 h-3.5 text-slate-400"></i>
       </button>
     </div>
@@ -92,9 +96,8 @@
   <!-- Main 2-Column Workspace -->
   <div class="flex-1 flex overflow-hidden">
 
-    <!-- Left Sidebar: File Management & Vector Indexing -->
+    <!-- Left Sidebar: User-Isolated File Management -->
     <aside class="w-64 lg:w-72 xl:w-80 shrink-0 border-r border-slate-800/80 bg-surface/60 flex flex-col overflow-hidden">
-      <!-- Upload Dropzone -->
       <div class="p-3.5 border-b border-slate-800/80">
         <div id="dropZone"
           class="border-2 border-dashed border-slate-700/80 hover:border-indigo-500/60 rounded-xl p-3.5 text-center transition cursor-pointer bg-slate-900/40"
@@ -104,11 +107,10 @@
             <i data-lucide="upload-cloud" class="w-4 h-4 text-indigo-400"></i>
           </div>
           <p class="text-xs font-medium text-slate-200">Not Yükle veya Sürükle-Bırak</p>
-          <p class="text-[11px] text-slate-400 mt-0.5">.md, .txt, .pdf dosyaları desteklenir</p>
+          <p class="text-[11px] text-slate-400 mt-0.5">.md, .txt, .pdf (yalnızca size özel)</p>
         </div>
       </div>
 
-      <!-- Scope Filter Header -->
       <div class="px-3.5 pt-3 pb-2 flex items-center justify-between">
         <div class="flex items-center gap-2">
           <span class="text-xs font-semibold uppercase tracking-wider text-slate-400">Notlarım</span>
@@ -120,18 +122,14 @@
         </button>
       </div>
 
-      <!-- File List -->
-      <div id="fileList" class="flex-1 overflow-y-auto px-2.5 pb-3 space-y-1.5">
-        <!-- Populated by JS -->
-      </div>
+      <div id="fileList" class="flex-1 overflow-y-auto px-2.5 pb-3 space-y-1.5"></div>
 
-      <!-- Vector DB Stats Footer -->
-      <div class="p-3 border-t border-slate-800/80 bg-slate-900/50 text-[11px] text-slate-400 flex items-center justify-between">
+      <div class="p-3 border-t border-slate-800/80 bg-slate-900/50 text-[11px] text-slate-400 flex items-center justify-between gap-2">
         <div class="flex items-center gap-1.5">
           <i data-lucide="database" class="w-3.5 h-3.5 text-emerald-400"></i>
           <span>ChromaDB: <strong id="totalChunksStat" class="text-slate-200">0</strong> parça</span>
         </div>
-        <span id="providerMiniLabel" class="font-mono text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-300">gemini</span>
+        <span id="providerMiniLabel" class="font-mono text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 truncate max-w-[140px]">gemini</span>
       </div>
     </aside>
 
@@ -161,13 +159,17 @@
             <i data-lucide="layers" class="w-3.5 h-3.5"></i>
             <span>Flashcard &amp; Quiz</span>
           </button>
+          <button id="adminTabBtn" data-tab="admin" onclick="switchTab('admin')"
+            class="tab-btn hidden items-center gap-1.5 px-2.5 lg:px-3.5 py-1.5 rounded-lg text-[11px] lg:text-xs font-medium whitespace-nowrap shrink-0 transition cursor-pointer">
+            <i data-lucide="shield-check" class="w-3.5 h-3.5 text-amber-400"></i>
+            <span>Yönetici Paneli</span>
+          </button>
         </nav>
 
-        <!-- Active Scope Pill in Workspace -->
-        <div class="hidden md:flex items-center gap-2 text-xs">
+        <div class="hidden md:flex items-center gap-2 text-xs shrink-0">
           <span class="text-slate-500">Kaynak Kapsamı:</span>
           <select id="workspaceScopeSelect" onchange="selectScope(this.value || null)"
-            class="bg-slate-900 border border-slate-700/80 rounded-lg px-2.5 py-1 text-xs text-slate-200 focus:outline-none focus:border-indigo-500">
+            class="bg-slate-900 border border-slate-700/80 rounded-lg px-2.5 py-1 text-xs text-slate-200 focus:outline-none focus:border-indigo-500 max-w-[180px]">
             <option value="">Tüm Notlar</option>
           </select>
         </div>
@@ -176,7 +178,6 @@
       <!-- TAB 1: RAG CHAT -->
       <section id="tab-chat" class="tab-panel flex-1 flex flex-col overflow-hidden">
         <div id="chatMessages" class="flex-1 overflow-y-auto p-4 sm:p-6 space-y-5">
-          <!-- Welcome Empty State -->
           <div id="chatWelcome" class="max-w-2xl mx-auto mt-6 text-center space-y-5">
             <div class="w-14 h-14 mx-auto rounded-2xl bg-indigo-500/15 border border-indigo-500/30 flex items-center justify-center">
               <i data-lucide="bot" class="w-7 h-7 text-indigo-400"></i>
@@ -184,7 +185,7 @@
             <div>
               <h2 class="text-lg font-semibold text-white">Notlarınla Sohbet Et (RAG)</h2>
               <p class="text-sm text-slate-400 mt-1">
-                Sadece yüklediğin ders notlarına dayanarak yanıt üretirim ve her cevabın altında kaynak dosya ile bölüm alıntısını gösteririm.
+                Yalnızca kendi hesabına yüklediğin ders notlarına dayanarak yanıt üretirim ve altında kaynak alıntısını gösteririm.
               </p>
             </div>
             <div class="grid sm:grid-cols-2 gap-2.5 text-left">
@@ -208,7 +209,6 @@
           </div>
         </div>
 
-        <!-- Chat Input Bar -->
         <div class="shrink-0 p-3 sm:p-4 border-t border-slate-800/80 bg-surface/60">
           <form id="chatForm" onsubmit="sendChatMessage(event)" class="max-w-4xl mx-auto flex items-end gap-2.5">
             <div class="flex-1 relative">
@@ -264,8 +264,8 @@
       <section id="tab-summary" class="tab-panel hidden flex-1 flex flex-col overflow-hidden">
         <div class="shrink-0 px-6 py-4 border-b border-slate-800/80 bg-surface/40 flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 class="text-sm font-semibold text-white">Yapılandırılmış Otomatik Özet</h2>
-            <p class="text-xs text-slate-400">Seçilen notun veya tüm ders klasörünün ana kavramlarını maddeler halinde özetleyin.</p>
+            <h2 class="text-sm font-semibold text-white">Yapılandırılmış Tam Belge Özeti</h2>
+            <p class="text-xs text-slate-400">Uzun PDF ve notların tüm sayfalarını baştan sona tarayarak kapsamlı özet çıkarır.</p>
           </div>
           <div class="flex items-center gap-2">
             <button id="copySummaryBtn" onclick="copySummary()" class="hidden items-center gap-1.5 px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-200 transition cursor-pointer">
@@ -275,7 +275,7 @@
             <button id="generateSummaryBtn" onclick="runGenerateSummary()"
               class="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold transition shadow-lg shadow-indigo-500/20 cursor-pointer">
               <i data-lucide="sparkles" class="w-3.5 h-3.5"></i>
-              <span>Özet Oluştur</span>
+              <span>Tam Özet Oluştur</span>
             </button>
           </div>
         </div>
@@ -285,15 +285,14 @@
             <div class="w-12 h-12 mx-auto rounded-xl bg-indigo-500/10 border border-indigo-500/20 flex items-center justify-center">
               <i data-lucide="book-open-check" class="w-6 h-6 text-indigo-400"></i>
             </div>
-            <p class="text-sm text-slate-300 font-medium">Tek tıkla ders özeti çıkarmaya hazır</p>
-            <p class="text-xs text-slate-500">Sağ üstten kaynak kapsamını seçip "Özet Oluştur" butonuna tıklayın.</p>
+            <p class="text-sm text-slate-300 font-medium">Tek tıkla tam ders özeti çıkarmaya hazır</p>
+            <p class="text-xs text-slate-500">Sağ üstten tek bir dosya veya Tüm Notlar kapsamını seçip "Tam Özet Oluştur"a tıklayın.</p>
           </div>
         </div>
       </section>
 
       <!-- TAB 4: FLASHCARDS & QUIZ STUDIO -->
       <section id="tab-study" class="tab-panel hidden flex-1 flex flex-col overflow-hidden">
-        <!-- Studio Mode Bar -->
         <div class="shrink-0 px-6 py-3.5 border-b border-slate-800/80 bg-surface/40 flex flex-wrap items-center justify-between gap-3">
           <div class="inline-flex rounded-xl bg-slate-900 p-1 border border-slate-800">
             <button id="modeFlashcardBtn" onclick="switchStudyMode('flashcards')"
@@ -312,6 +311,8 @@
               <option value="5">5 Kart</option>
               <option value="8" selected>8 Kart</option>
               <option value="12">12 Kart</option>
+              <option value="16">16 Kart</option>
+              <option value="20">20 Kart</option>
             </select>
             <button id="generateFlashcardsBtn" onclick="runGenerateFlashcards()"
               class="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold transition cursor-pointer">
@@ -326,6 +327,8 @@
               <option value="3">3 Soru</option>
               <option value="5" selected>5 Soru</option>
               <option value="8">8 Soru</option>
+              <option value="12">12 Soru</option>
+              <option value="15">15 Soru</option>
             </select>
             <button id="generateQuizBtn" onclick="runGenerateQuiz()"
               class="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition cursor-pointer">
@@ -335,7 +338,6 @@
           </div>
         </div>
 
-        <!-- Flashcards View -->
         <div id="flashcardsView" class="flex-1 overflow-y-auto p-6">
           <div id="flashcardsStage" class="max-w-2xl mx-auto">
             <div class="mt-8 text-center text-slate-400 space-y-3">
@@ -343,12 +345,11 @@
                 <i data-lucide="flip-horizontal" class="w-6 h-6 text-indigo-400"></i>
               </div>
               <p class="text-sm text-slate-300 font-medium">Etkileşimli Flashcard Stüdyosu</p>
-              <p class="text-xs text-slate-500">Seçili notlardan tıklayınca dönen çalışma kartları üretmek için "Kartları Üret" butonuna basın.</p>
+              <p class="text-xs text-slate-500">Seçili notların tüm sayfalarından dengeli çalışma kartları üretmek için "Kartları Üret" butonuna basın.</p>
             </div>
           </div>
         </div>
 
-        <!-- Quiz View -->
         <div id="quizView" class="hidden flex-1 overflow-y-auto p-6">
           <div id="quizStage" class="max-w-3xl mx-auto">
             <div class="mt-8 text-center text-slate-400 space-y-3">
@@ -356,13 +357,89 @@
                 <i data-lucide="help-circle" class="w-6 h-6 text-emerald-400"></i>
               </div>
               <p class="text-sm text-slate-300 font-medium">Bilgini Test Et (Quiz)</p>
-              <p class="text-xs text-slate-500">Notlarından çoktan seçmeli sorular ve açıklamalı çözümler oluşturmak için "Quiz Oluştur" butonuna basın.</p>
+              <p class="text-xs text-slate-500">Yüklediğin notların tamamından çoktan seçmeli sorular üretmek için "Quiz Oluştur" butonuna basın.</p>
             </div>
           </div>
         </div>
       </section>
 
+      <!-- TAB 5: ADMIN PANEL (Only visible to Admin) -->
+      <section id="tab-admin" class="tab-panel hidden flex-1 flex flex-col overflow-hidden">
+        <div class="shrink-0 px-6 py-4 border-b border-slate-800/80 bg-surface/40 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 class="text-sm font-semibold text-white flex items-center gap-2">
+              <i data-lucide="shield-check" class="w-4 h-4 text-amber-400"></i>
+              <span>Yönetici Veri Yapısı &amp; Sistem Denetimi (SQLite)</span>
+            </h2>
+            <p class="text-xs text-slate-400">Tüm kullanıcı hesaplarını, kullanıcıların yüklediği dosyaları ve sistem kayıtlarını buradan yönetin.</p>
+          </div>
+          <button onclick="loadAdminOverview()" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-200 cursor-pointer">
+            <i data-lucide="refresh-cw" class="w-3.5 h-3.5 text-indigo-400"></i>
+            <span>Verileri Yenile</span>
+          </button>
+        </div>
+
+        <div id="adminPanelContent" class="flex-1 overflow-y-auto p-6 space-y-6">
+          <div class="text-xs text-slate-400">Yükleniyor...</div>
+        </div>
+      </section>
+
     </main>
+  </div>
+
+  <!-- Authentication Overlay (Login / Register) -->
+  <div id="authModal" class="fixed inset-0 z-50 hidden items-center justify-center bg-obsidian/90 backdrop-blur-md p-4">
+    <div class="w-full max-w-md rounded-2xl bg-surface border border-slate-700/80 shadow-2xl overflow-hidden">
+      <div class="px-6 py-5 border-b border-slate-800 flex items-center gap-3">
+        <div class="w-10 h-10 rounded-xl bg-gradient-to-br from-indigo-500 to-violet-600 flex items-center justify-center shadow-lg">
+          <i data-lucide="lock-keyhole" class="w-5 h-5 text-white"></i>
+        </div>
+        <div>
+          <h2 class="text-base font-bold text-white">MindVault PKM Hesabınız</h2>
+          <p class="text-xs text-slate-400">Her kullanıcının yüklediği notlar ve PDF'ler yalnızca kendine özeldir.</p>
+        </div>
+      </div>
+
+      <div class="p-6 space-y-4">
+        <div id="firstAdminNotice" class="hidden rounded-xl bg-emerald-950/50 border border-emerald-500/40 p-3 text-xs text-emerald-200 leading-relaxed">
+          <strong>İlk Kurulum:</strong> Sistemde henüz yönetici yok. İlk kayıt olacak hesap otomatik olarak <strong>Yönetici (Admin)</strong> yetkisine sahip olacak ve tüm kullanıcı veri yapısını görebilecektir.
+        </div>
+
+        <div class="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-slate-900 border border-slate-800">
+          <button type="button" id="authTabLogin" onclick="switchAuthTab('login')"
+            class="py-2 rounded-lg text-xs font-semibold transition bg-indigo-600 text-white cursor-pointer">
+            Giriş Yap
+          </button>
+          <button type="button" id="authTabRegister" onclick="switchAuthTab('register')"
+            class="py-2 rounded-lg text-xs font-semibold transition text-slate-400 hover:text-white cursor-pointer">
+            Kayıt Ol
+          </button>
+        </div>
+
+        <form id="authForm" onsubmit="submitAuthForm(event)" class="space-y-3">
+          <div id="authFullNameGroup" class="hidden">
+            <label class="block text-xs font-medium text-slate-300 mb-1">Ad Soyad (Opsiyonel)</label>
+            <input id="authFullName" type="text" placeholder="Örn. Dilşah Özdemir"
+              class="w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2.5 text-xs text-slate-100 focus:outline-none focus:border-indigo-500" />
+          </div>
+          <div>
+            <label class="block text-xs font-medium text-slate-300 mb-1">Kullanıcı Adı</label>
+            <input id="authUsername" type="text" required minlength="3" placeholder="kullanici_adi"
+              class="w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2.5 text-xs text-slate-100 focus:outline-none focus:border-indigo-500" />
+          </div>
+          <div>
+            <label class="block text-xs font-medium text-slate-300 mb-1">Şifre</label>
+            <input id="authPassword" type="password" required minlength="4" placeholder="En az 4 karakter"
+              class="w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2.5 text-xs text-slate-100 focus:outline-none focus:border-indigo-500" />
+          </div>
+          <div id="authErrorBox" class="hidden p-2.5 rounded-lg bg-rose-950/60 border border-rose-500/40 text-xs text-rose-200"></div>
+          <button type="submit" id="authSubmitBtn"
+            class="w-full py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold transition shadow-lg shadow-indigo-500/20 cursor-pointer">
+            Giriş Yap
+          </button>
+        </form>
+      </div>
+    </div>
   </div>
 
   <!-- Settings Modal -->
@@ -375,7 +452,7 @@
           </div>
           <div>
             <h3 class="text-sm font-semibold text-white">Yapay Zeka &amp; Embedding Ayarları</h3>
-            <p class="text-[11px] text-slate-400">API anahtarları yerel sunucuda tutulur ve isteğe bağlı .env dosyasına kaydedilir.</p>
+            <p class="text-[11px] text-slate-400">Sağlayıcı seçiminiz hesabınıza özel olarak saklanır.</p>
           </div>
         </div>
         <button onclick="closeSettingsModal()" class="text-slate-400 hover:text-white p-1 cursor-pointer">
@@ -384,7 +461,6 @@
       </div>
 
       <form onsubmit="saveSettings(event)" class="p-5 space-y-4">
-        <!-- Provider Switcher -->
         <div>
           <label class="block text-xs font-medium text-slate-300 mb-1.5">Aktif Sağlayıcı (Provider)</label>
           <div class="grid grid-cols-3 gap-2">
@@ -403,7 +479,6 @@
           </div>
         </div>
 
-        <!-- Gemini Settings -->
         <div id="geminiFields" class="space-y-3">
           <div>
             <div class="flex items-center justify-between mb-1">
@@ -429,7 +504,6 @@
           </div>
         </div>
 
-        <!-- OpenAI Settings -->
         <div id="openaiFields" class="hidden space-y-3">
           <div>
             <label class="block text-xs font-medium text-slate-300 mb-1">OpenAI API Key</label>
@@ -451,18 +525,17 @@
           </div>
         </div>
 
-        <!-- Local Offline Settings -->
         <div id="localFields" class="hidden rounded-xl bg-emerald-950/30 border border-emerald-500/30 p-3.5 space-y-1.5 text-xs">
           <p class="font-semibold text-emerald-300">Çevrimdışı / Anahtarsız Mod (Tamamen Yerel)</p>
           <p class="text-slate-300 leading-relaxed">
-            Hiçbir API anahtarı veya internet bağlantısı gerektirmez. Notlarınızı yerel n-gram vektörleriyle ChromaDB'de indeksler;
-            RAG araması, kaynak alıntıları, otomatik özet, flashcard ve quiz özelliklerini yerel metin analiziyle çalıştırır.
+            Hiçbir API anahtarı veya internet bağlantısı gerektirmez. PDF/MD/TXT notlarınızı 512-dim yerel vektörlerle ChromaDB'de indeksler;
+            RAG araması, kapsamlı özet, flashcard ve quiz özelliklerini tüm sayfalarınız üzerinden çalıştırır.
           </p>
         </div>
 
-        <label class="flex items-center gap-2 text-xs text-slate-300 cursor-pointer pt-1">
+        <label id="persistEnvRow" class="flex items-center gap-2 text-xs text-slate-300 cursor-pointer pt-1">
           <input id="persistEnvCheckbox" type="checkbox" checked class="rounded border-slate-700 bg-slate-900 text-indigo-600 focus:ring-indigo-500" />
-          <span>Ayarları yerel <code class="text-indigo-300">.env</code> dosyasına kaydet</span>
+          <span>Yönetici sunucu <code class="text-indigo-300">.env</code> dosyasına kaydet</span>
         </label>
 
         <div class="pt-2 flex items-center justify-end gap-2 border-t border-slate-800">

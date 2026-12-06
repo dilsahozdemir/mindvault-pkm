@@ -4,16 +4,16 @@ Yerel diskte çalışan (local-first), **FastAPI + LangChain + ChromaDB** tabanl
 
 ## Özellikler
 
-### Klasik Dosya Yönetimi & İndeksleme Motoru
-- **Otomatik Tarama & Sürükle-Bırak Yükleme:** `notes/` klasöründeki `.txt`, `.md` ve `.pdf` dosyalarını otomatik tarar veya web arayüzünden sürükle-bırak ile yükler.
+### Klasik Dosya Yönetimi, Kullanıcı İzolasyonu & Yönetici Veri Yapısı
+- **Kullanıcıya Özel Çalışma Alanı:** Her kullanıcı kendi hesabıyla giriş yapar; yüklenen `.pdf`, `.md`, `.txt` dosyaları ve ChromaDB vektör koleksiyonları yalnızca o kullanıcıya özel tutulur.
+- **SQLite Yönetici Veri Yapısı (`data/mindvault.db`):** İlk kayıt olan kullanıcı (veya `.env`'deki `ADMIN_USERNAME`) Yönetici (Admin) rolü alır ve **Yönetici Paneli** sekmesinden tüm kullanıcıları, yüklenen dosyaları ve sistem aktivite kayıtlarını görüntüleyip yönetebilir.
+- **Otomatik Tarama & Sürükle-Bırak Yükleme:** Kullanıcı klasörüne yüklenen `.txt`, `.md` ve `.pdf` dosyalarını otomatik işler ve parça sayısını günceller.
 - **Akıllı Parçalama (Chunking) & Kalıcı Vektör DB:** Belgeleri 1000 karakterlik (200 karakter örtüşmeli) anlamlı parçalara böler, dosya adı ve sayfa/bölüm metadata'sı ile yerel `chroma_db/` klasörüne kaydeder.
-- **Dosya Yönetimi:** Sol panelden dosyaları önizleme, silme ve tek tıkla yeniden indeksleme (Re-index).
 
 ### Generative AI Çalışma Araçları
-- **RAG Sohbet (Kaynaklı Soru-Cevap):** Yalnızca yüklenen notlarınıza dayanarak yanıt üretir ve her yanıtın altında alıntı yapılan dosya ve bölüm/sayfa bilgisini gösterir.
-- **Tek Tıkla Özetleme:** Seçilen tek bir notu veya tüm notları ana kavramları vurgulayan yapılandırılmış maddeler halinde özetler.
-- **Etkileşimli Flashcard (Çalışma Kartları):** 3D dönen kart animasyonu ile kavram–açıklama çalışma kartları üretir.
-- **Çoktan Seçmeli Quiz:** Notlarınızdan otomatik test soruları üretir, anında doğrulama, skor takibi ve açıklama sunar.
+- **RAG Sohbet (Kaynaklı Soru-Cevap):** Yalnızca kullanıcının kendi notlarına dayanarak yanıt üretir ve her yanıtın altında alıntı yapılan dosya ve bölüm/sayfa bilgisini gösterir.
+- **Map-Reduce Tam Belge Özetleme:** Uzun PDF dosyalarının dahi tüm sayfalarını baştan sona tarayarak ana kavramları vurgulayan yapılandırılmış özet üretir.
+- **Dengeli Flashcard & Quiz Stüdyosu:** Tüm sayfalara dengeli dağılan 20'ye kadar 3D Flashcard ve 15'e kadar çoktan seçmeli Quiz sorusu üretir.
 - **Esnek API Desteği (veya Anahtarsız Çevrimdışı Mod):** Varsayılan olarak Gemini (`gemini-3.5-flash-lite` & `gemini-embedding-001`) kullanır; OpenAI (`gpt-4o-mini` & `text-embedding-3-small`) ve hiçbir API anahtarı gerektirmeyen **Çevrimdışı (Anahtarsız)** yerel mod da dahildir. API anahtarını `.env` dosyasından veya doğrudan arayüzdeki Ayarlar modalından girebilirsiniz.
 
 ## Kurulum ve Çalıştırma
