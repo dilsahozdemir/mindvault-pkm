@@ -593,6 +593,9 @@ async function uploadFileList(fileList) {
       res.warnings.forEach((w) => showToast(w, 'warning'));
     }
     await loadFiles();
+    if (res.saved_files && res.saved_files.length === 1) {
+      selectScope(res.saved_files[0]);
+    }
   } catch (err) {
     showToast(err.message, 'error');
   }

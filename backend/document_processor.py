@@ -123,10 +123,15 @@ def extract_pdf_pages(file_path: Path) -> List[Tuple[str, str]]:
             else:
                 merged.append(ln)
 
-        # First non-bullet short line is typically the slide title
+        # First non-bullet, non-code short line is typically the slide title
         title_hint = ""
         for ln in merged[:2]:
-            if not ln.startswith("- ") and 3 <= len(ln) <= 75:
+            if (
+                not ln.startswith("- ")
+                and "=" not in ln
+                and "(" not in ln[:15]
+                and 3 <= len(ln) <= 75
+            ):
                 title_hint = ln
                 break
 
@@ -174,7 +179,9 @@ def read_note_full_text(filename: str, user_id: int) -> str:
     if ext == ".pdf":
         pages = extract_pdf_pages(file_path)
         if not pages:
-            return "[Uyarı: Bu PDF dosyasından metin çıkarılamadı (taranmış görsel PDF olabilir).]"
+            raise ValueError(
+                f"'{filename}' PDF dosyasından metin çıkarılamadı (taranmış resim/görsel PDF olabilir)."
+            )
         return "\n\n".join(f"--- {label} ---\n{txt}" for label, txt in pages)
 
     return file_path.read_text(encoding="utf-8", errors="replace")

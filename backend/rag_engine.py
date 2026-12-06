@@ -457,26 +457,30 @@ def _sample_stratified_corpus(corpus: str, target_chars: int = 24000) -> str:
 
 
 def _extract_concept_pairs(corpus: str, fallback_source: str) -> List[Dict[str, str]]:
-    """Parse structured concept-definition pairs from Markdown, TXT, AND lecture slide PDFs."""
+    """Parse structured concept-definition pairs from Markdown, TXT, prose, AND slide/code PDFs."""
     pairs: List[Dict[str, str]] = []
+    page_blocks: List[Dict[str, str]] = []
     current_source = fallback_source
     current_topic = "Genel"
-    pending_slide_bullets: List[str] = []
+    pending_slide_lines: List[str] = []
 
     def _flush_slide_topic():
-        nonlocal pending_slide_bullets
-        if current_topic != "Genel" and pending_slide_bullets:
-            joined = " ".join(pending_slide_bullets[:3]).strip()
-            if len(joined) >= 20:
-                pairs.append(
-                    {
-                        "term": current_topic,
-                        "definition": joined[:320],
-                        "topic": current_topic,
-                        "source": current_source,
-                    }
-                )
-        pending_slide_bullets = []
+        nonlocal pending_slide_lines
+        if pending_slide_lines:
+            cleaned_lines = [ln for ln in pending_slide_lines if ln.lower() != current_topic.lower()]
+            joined = " ".join(cleaned_lines[:5]).strip()
+            if len(joined) >= 18:
+                topic_label = current_topic if current_topic != "Genel" else joined[:55].rstrip(".,;:")
+                entry = {
+                    "term": topic_label,
+                    "definition": joined[:340],
+                    "topic": topic_label,
+                    "source": current_source,
+                }
+                page_blocks.append(entry)
+                if current_topic != "Genel":
+                    pairs.append(entry)
+        pending_slide_lines = []
 
     for raw_line in corpus.splitlines():
         line = raw_line.strip()
@@ -489,11 +493,10 @@ def _extract_concept_pairs(corpus: str, fallback_source: str) -> List[Dict[str, 
             current_source = src_match.group(1).strip()
             continue
 
-        page_match = re.match(r"^---\s*Sayfa\s+\d+(?:\s*•\s*(.+?))?\s*---$", line)
+        page_match = re.match(r"^---\s*(Sayfa\s+\d+)(?:\s*•\s*(.+?))?\s*---$", line)
         if page_match:
             _flush_slide_topic()
-            if page_match.group(1):
-                current_topic = page_match.group(1).strip()[:70]
+            current_topic = (page_match.group(2) or page_match.group(1)).strip()[:70]
             continue
 
         heading_match = re.match(r"^(?:#{1,4}\s+|BÖLÜM\s+\d+[:\s-]*)(.+)$", line, re.IGNORECASE)
@@ -515,8 +518,8 @@ def _extract_concept_pairs(corpus: str, fallback_source: str) -> List[Dict[str, 
             )
             continue
 
-        # Pattern 2: - Terim – Açıklama  or  - Terim: Açıklama  (common in PDF slides & notes!)
-        delim_bullet = re.match(r"^(?:[-*•]|\d+\.)\s*([^:–—]{3,75}?)\s*(?::|–|—|\s-\s)\s+(.{12,})$", line)
+        # Pattern 2: - Terim – Açıklama  or  - Terim: Açıklama  or  w → write
+        delim_bullet = re.match(r"^(?:[-*•]|\d+\.)\s*([^:–—→]{2,75}?)\s*(?::|–|—|→|\s-\s)\s+(.{8,})$", line)
         if delim_bullet:
             term = re.sub(r"\*+", "", delim_bullet.group(1)).strip()
             pairs.append(
@@ -529,13 +532,19 @@ def _extract_concept_pairs(corpus: str, fallback_source: str) -> List[Dict[str, 
             )
             continue
 
-        # Pattern 3: Plain slide bullet -> collect under slide title
-        plain_bullet = re.match(r"^[-*•]\s+(.{15,})$", line)
-        if plain_bullet:
-            pending_slide_bullets.append(plain_bullet.group(1).strip())
+        arrow_line = re.match(r"^([A-Za-zÇĞİÖŞÜçğıöşü0-9_\"'()+/-]{1,35})\s*(?:→|->)\s*(.{4,})$", line)
+        if arrow_line:
+            pairs.append(
+                {
+                    "term": f"{current_topic}: {arrow_line.group(1).strip()}" if current_topic != "Genel" else arrow_line.group(1).strip(),
+                    "definition": arrow_line.group(2).strip(),
+                    "topic": current_topic,
+                    "source": current_source,
+                }
+            )
             continue
 
-        # Pattern 4: Sentence with Turkish copula definition
+        # Pattern 3: Sentence with Turkish copula definition
         def_sentence = re.match(
             r"^([A-ZÇĞİÖŞÜ][A-Za-zÇĞİÖŞÜçğıöşü0-9\s()/-]{2,55}),\s+(.{20,}(?:dır|dir|dur|dür|tır|tir|tur|tür)\.?)$",
             line,
@@ -550,11 +559,19 @@ def _extract_concept_pairs(corpus: str, fallback_source: str) -> List[Dict[str, 
                 }
             )
 
+        # Also collect page/section content lines (including code & prose) so no page is dropped
+        clean_content = re.sub(r"^[-*•]\s+", "", line).strip()
+        if len(clean_content) >= 6:
+            pending_slide_lines.append(clean_content)
+
     _flush_slide_topic()
+
+    # Merge page-level blocks if explicit term-definition pairs are sparse
+    combined = pairs + [b for b in page_blocks if b not in pairs]
 
     seen = set()
     unique: List[Dict[str, str]] = []
-    for p in pairs:
+    for p in combined:
         key = p["term"].lower()
         if key not in seen:
             seen.add(key)
@@ -892,7 +909,8 @@ def generate_flashcards(
 
     system_prompt = (
         "Sen bir aktif öğrenme ve flashcard (çalışma kartı) tasarımcısısın. "
-        "Verilen notların başından sonuna kadar TÜM bölümlerine dengeli dağılan, tam istenen sayıda çalışma kartı üret.\n"
+        "Verilen notların başından sonuna kadar TÜM bölümlerine dengeli dağılan, TAM OLARAK istenen sayıda çalışma kartı üret.\n"
+        "Asla 1 veya birkaç kartla bırakma; her zaman bir JSON DİZİSİ ([{...}, {...}, ...]) döndür.\n"
         "YALNIZCA geçerli bir JSON dizisi döndür (markdown dışında metin yazma). Her eleman:\n"
         '- "front": Ön yüz (net kavram veya soru)\n'
         '- "back": Arka yüz (özlü, öğretici cevap, 1-3 cümle)\n'
@@ -901,37 +919,58 @@ def generate_flashcards(
         "Tüm metinleri Türkçe yaz ve sadece verilen notlardaki bilgileri kullan."
     )
 
+    cards: List[FlashcardItem] = []
+    seen_fronts = set()
     last_err = None
-    for attempt in range(2):
+
+    for attempt in range(3):
+        remaining = count - len(cards)
+        if remaining <= 0:
+            break
+        avoid_text = (
+            "\n\nŞu kartları zaten ürettin, bunları TEKRAR ETME ve farklı konulardan üret:\n- "
+            + "\n- ".join(c.front for c in cards)
+            if cards
+            else ""
+        )
         try:
             msg = _invoke_llm_with_fallback(
                 [
                     SystemMessage(content=system_prompt),
                     HumanMessage(
-                        content=f"Aşağıdaki notların tüm bölümlerinden dengeli şekilde {count} adet flashcard JSON dizisi üret:\n\n{stratified_corpus}"
+                        content=f"Aşağıdaki notların tüm bölümlerinden dengeli şekilde TAM OLARAK {remaining} adet farklı flashcard içeren JSON dizisi üret:{avoid_text}\n\n{stratified_corpus}"
                     ),
                 ],
                 user=user,
-                temperature=0.35 if attempt == 0 else 0.15,
+                temperature=0.35 if attempt == 0 else 0.2,
             )
             parsed = _extract_json_block(_extract_response_text(msg))
-            raw_cards = parsed.get("cards", parsed) if isinstance(parsed, dict) else parsed
+            if isinstance(parsed, dict):
+                raw_cards = parsed.get("cards") or ([parsed] if "front" in parsed else [])
+            else:
+                raw_cards = parsed
 
-            cards: List[FlashcardItem] = []
-            for item in raw_cards[:count]:
+            for item in raw_cards:
+                if len(cards) >= count:
+                    break
                 if isinstance(item, dict) and item.get("front") and item.get("back"):
+                    front_txt = str(item["front"]).strip()
+                    if front_txt.lower() in seen_fronts:
+                        continue
+                    seen_fronts.add(front_txt.lower())
                     cards.append(
                         FlashcardItem(
-                            front=str(item["front"]).strip(),
+                            front=front_txt,
                             back=str(item["back"]).strip(),
                             topic=str(item.get("topic") or "Genel").strip(),
                             source=str(item.get("source") or scope).strip(),
                         )
                     )
-            if cards:
-                return FlashcardResponse(scope=scope, cards=cards)
         except Exception as exc:
             last_err = exc
+
+    if cards:
+        return FlashcardResponse(scope=scope, cards=cards[:count])
 
     raise ValueError(f"Model geçerli flashcard üretemedi: {last_err}")
 
@@ -952,7 +991,7 @@ def generate_quiz(
 
     system_prompt = (
         "Sen bir ölçme-değerlendirme uzmanısın. Verilen notların başından sonuna kadar TÜM bölümlerine dengeli dağılan "
-        "çoktan seçmeli sorular hazırla.\n"
+        "TAM OLARAK istenen sayıda çoktan seçmeli soru hazırla. Asla 1 soruyla bırakma; her zaman bir JSON DİZİSİ ([{...}, ...]) döndür.\n"
         "YALNIZCA geçerli bir JSON dizisi döndür. Her eleman şu alanları içermeli:\n"
         '- "question": Soru metni\n'
         '- "options": Tam 4 adet şık içeren metin dizisi (A/B/C/D harfi ekleme)\n'
@@ -962,29 +1001,49 @@ def generate_quiz(
         "Tüm soruları Türkçe yaz ve yalnızca verilen notlardaki bilgilere dayan."
     )
 
+    questions: List[QuizQuestion] = []
+    seen_q = set()
     last_err = None
-    for attempt in range(2):
+
+    for attempt in range(3):
+        remaining = count - len(questions)
+        if remaining <= 0:
+            break
+        avoid_text = (
+            "\n\nŞu soruları zaten ürettin, bunları TEKRAR ETME ve farklı sayfalardan üret:\n- "
+            + "\n- ".join(q.question for q in questions)
+            if questions
+            else ""
+        )
         try:
             msg = _invoke_llm_with_fallback(
                 [
                     SystemMessage(content=system_prompt),
                     HumanMessage(
-                        content=f"Aşağıdaki notların tüm bölümlerinden dengeli şekilde {count} adet çoktan seçmeli soru JSON dizisi üret:\n\n{stratified_corpus}"
+                        content=f"Aşağıdaki notların tüm bölümlerinden dengeli şekilde TAM OLARAK {remaining} adet farklı çoktan seçmeli soru JSON dizisi üret:{avoid_text}\n\n{stratified_corpus}"
                     ),
                 ],
                 user=user,
-                temperature=0.35 if attempt == 0 else 0.15,
+                temperature=0.35 if attempt == 0 else 0.2,
             )
             parsed = _extract_json_block(_extract_response_text(msg))
-            raw_questions = parsed.get("questions", parsed) if isinstance(parsed, dict) else parsed
+            if isinstance(parsed, dict):
+                raw_questions = parsed.get("questions") or ([parsed] if "question" in parsed else [])
+            else:
+                raw_questions = parsed
 
-            questions: List[QuizQuestion] = []
-            for item in raw_questions[:count]:
+            for item in raw_questions:
+                if len(questions) >= count:
+                    break
                 if not isinstance(item, dict):
                     continue
                 opts = item.get("options") or []
                 if len(opts) != 4:
                     continue
+                q_txt = str(item.get("question", "")).strip()
+                if not q_txt or q_txt.lower() in seen_q:
+                    continue
+                seen_q.add(q_txt.lower())
                 try:
                     correct_idx = int(item.get("correct_index", 0))
                     if not (0 <= correct_idx <= 3):
@@ -994,16 +1053,17 @@ def generate_quiz(
 
                 questions.append(
                     QuizQuestion(
-                        question=str(item.get("question", "")).strip(),
+                        question=q_txt,
                         options=[str(o).strip() for o in opts],
                         correct_index=correct_idx,
                         explanation=str(item.get("explanation", "")).strip(),
                         source=str(item.get("source") or scope).strip(),
                     )
                 )
-            if questions:
-                return QuizResponse(scope=scope, questions=questions)
         except Exception as exc:
             last_err = exc
+
+    if questions:
+        return QuizResponse(scope=scope, questions=questions[:count])
 
     raise ValueError(f"Model geçerli quiz soruları üretemedi: {last_err}")
