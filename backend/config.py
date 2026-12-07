@@ -61,6 +61,8 @@ class AppConfig:
         self.admin_username: str = os.getenv("ADMIN_USERNAME", "").strip()
         self.admin_password: str = os.getenv("ADMIN_PASSWORD", "").strip()
         self.app_secret_key: str = os.getenv("APP_SECRET_KEY", "").strip()
+        self.database_url: str = os.getenv("DATABASE_URL", "").strip()
+        self.is_render: bool = bool(os.getenv("RENDER", "").strip() or os.getenv("RENDER_SERVICE_ID", "").strip())
 
     @property
     def active_api_key(self) -> str:

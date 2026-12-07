@@ -121,7 +121,7 @@ async function checkAuthAndBoot() {
     const status = await apiFetch('/api/auth/status');
     const notice = document.getElementById('firstAdminNotice');
     if (notice) {
-      notice.classList.toggle('hidden', status.has_admin);
+      notice.classList.toggle('hidden', !status.allow_first_admin);
     }
 
     if (status.authenticated && status.user) {

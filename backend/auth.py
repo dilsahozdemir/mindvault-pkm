@@ -5,7 +5,6 @@ import json
 import secrets
 import shutil
 import time
-from pathlib import Path
 from typing import Any, Dict, Optional
 
 from fastapi import Depends, HTTPException, Request, status
@@ -14,12 +13,16 @@ from .config import settings
 from .database import (
     count_users,
     create_user,
+    get_system_kv,
     get_user_by_id,
     get_user_by_username,
     has_admin,
     init_db,
+    list_user_documents_with_blobs,
     log_activity,
+    set_system_kv,
     touch_last_login,
+    update_user_admin_credentials,
     upsert_document_record,
 )
 
@@ -30,14 +33,11 @@ TEMPLATE_SAMPLE_FILES = ("yapay_zeka_temelleri.md", "isletim_sistemleri.txt")
 def _get_signing_secret() -> bytes:
     if settings.app_secret_key:
         return settings.app_secret_key.encode("utf-8")
-    secret_file = settings.data_dir / ".secret_key"
-    if secret_file.exists():
-        val = secret_file.read_text(encoding="utf-8").strip()
-        if val:
-            return val.encode("utf-8")
+    stored = get_system_kv("signing_secret")
+    if stored:
+        return stored.encode("utf-8")
     new_secret = secrets.token_hex(32)
-    settings.data_dir.mkdir(parents=True, exist_ok=True)
-    secret_file.write_text(new_secret, encoding="utf-8")
+    set_system_kv("signing_secret", new_secret)
     return new_secret.encode("utf-8")
 
 
@@ -89,21 +89,35 @@ def decode_access_token(token: str) -> Optional[Dict[str, Any]]:
 
 
 def seed_sample_notes_for_user(user_id: int) -> None:
-    """Copy starter sample notes into a new user's isolated folder and register in SQLite."""
+    """Copy starter sample notes into a new user's isolated folder and register in DB."""
     user_dir = settings.get_user_notes_dir(user_id)
     for fname in TEMPLATE_SAMPLE_FILES:
         src = settings.notes_dir / fname
         dst = user_dir / fname
         if src.is_file() and not dst.exists():
             shutil.copy2(src, dst)
+            raw_bytes = dst.read_bytes()
             upsert_document_record(
                 user_id=user_id,
                 filename=dst.name,
                 extension=dst.suffix.lower(),
-                size_bytes=dst.stat().st_size,
+                size_bytes=len(raw_bytes),
                 chunk_count=0,
                 indexed=False,
+                file_data=raw_bytes,
             )
+
+
+def restore_user_documents_from_db(user_id: int) -> None:
+    """Materialize any user documents persisted in DB back to local disk after container restarts."""
+    user_dir = settings.get_user_notes_dir(user_id)
+    rows = list_user_documents_with_blobs(user_id)
+    for row in rows:
+        fname = str(row["filename"])
+        blob = row.get("file_data")
+        target = user_dir / fname
+        if blob and not target.exists():
+            target.write_bytes(bytes(blob))
 
 
 def bootstrap_admin_from_env() -> None:
@@ -118,7 +132,18 @@ def bootstrap_admin_from_env() -> None:
                 role="admin",
             )
             seed_sample_notes_for_user(int(admin["id"]))
-            log_activity(int(admin["id"]), admin["username"], "bootstrap", "Yönetici hesabı oluşturuldu.")
+            log_activity(int(admin["id"]), admin["username"], "bootstrap", "Yönetici hesabı ortam değişkenlerinden oluşturuldu.")
+        else:
+            update_user_admin_credentials(int(existing["id"]), hash_password(settings.admin_password))
+
+
+def can_first_user_claim_admin() -> bool:
+    """Never auto-promote random public visitors to Admin on Render or when ADMIN_USERNAME is configured."""
+    if settings.admin_username:
+        return False
+    if settings.is_render:
+        return False
+    return count_users() == 0 or not has_admin()
 
 
 def register_new_user(username: str, password: str, full_name: str = "") -> Dict[str, Any]:
@@ -132,8 +157,7 @@ def register_new_user(username: str, password: str, full_name: str = "") -> Dict
     if get_user_by_username(clean_username):
         raise ValueError("Bu kullanıcı adı zaten kayıtlı.")
 
-    # First registered user becomes admin automatically if no admin exists yet
-    role = "admin" if (count_users() == 0 or not has_admin()) else "user"
+    role = "admin" if can_first_user_claim_admin() else "user"
     user = create_user(
         username=clean_username,
         full_name=full_name.strip() or clean_username,
@@ -153,6 +177,7 @@ def authenticate_user(username: str, password: str) -> Dict[str, Any]:
             detail="Kullanıcı adı veya şifre hatalı.",
         )
     touch_last_login(int(user["id"]))
+    restore_user_documents_from_db(int(user["id"]))
     log_activity(int(user["id"]), user["username"], "login", "Kullanıcı giriş yaptı.")
     return get_user_by_id(int(user["id"])) or user
 
@@ -186,6 +211,7 @@ def get_current_user(request: Request) -> Dict[str, Any]:
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Kullanıcı hesabı bulunamadı.",
         )
+    restore_user_documents_from_db(int(user["id"]))
     return user
 
 

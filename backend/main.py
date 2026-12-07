@@ -11,11 +11,13 @@ from .auth import (
     _extract_token_from_request,
     authenticate_user,
     bootstrap_admin_from_env,
+    can_first_user_claim_admin,
     create_access_token,
     decode_access_token,
     get_current_user,
     register_new_user,
     require_admin,
+    restore_user_documents_from_db,
 )
 from .config import PROJECT_ROOT, settings
 from .database import (
@@ -161,6 +163,7 @@ def auth_status(request: Request):
     return AuthStatusResponse(
         has_users=count_users() > 0,
         has_admin=has_admin(),
+        allow_first_admin=can_first_user_claim_admin(),
         authenticated=current_user is not None,
         user=current_user,
     )
@@ -337,6 +340,7 @@ async def upload_files(
             size_bytes=len(data),
             chunk_count=0,
             indexed=False,
+            file_data=data,
         )
 
     if not saved_files:
@@ -500,6 +504,7 @@ def admin_preview_user_file(
     target_user = get_user_by_id(target_user_id)
     if not target_user:
         raise HTTPException(status_code=404, detail="Kullanıcı bulunamadı.")
+    restore_user_documents_from_db(target_user_id)
     try:
         file_path = get_safe_note_path(filename, target_user_id)
         if not file_path.exists():
@@ -531,6 +536,7 @@ def admin_delete_user_file(
     target_user = get_user_by_id(target_user_id)
     if not target_user:
         raise HTTPException(status_code=404, detail="Kullanıcı bulunamadı.")
+    restore_user_documents_from_db(target_user_id)
     target_path = get_safe_note_path(filename, target_user_id)
     if target_path.exists():
         target_path.unlink()
@@ -552,6 +558,7 @@ def admin_delete_user(target_user_id: int, admin: Dict[str, Any] = Depends(requi
     target_user = get_user_by_id(target_user_id)
     if not target_user:
         raise HTTPException(status_code=404, detail="Kullanıcı bulunamadı.")
+    restore_user_documents_from_db(target_user_id)
     user_dir = settings.get_user_notes_dir(target_user_id)
     if user_dir.exists():
         shutil.rmtree(user_dir, ignore_errors=True)

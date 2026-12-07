@@ -5,6 +5,7 @@ from pydantic import BaseModel, Field
 class AuthStatusResponse(BaseModel):
     has_users: bool
     has_admin: bool
+    allow_first_admin: bool = False
     authenticated: bool
     user: Optional["UserPublicInfo"] = None
 
